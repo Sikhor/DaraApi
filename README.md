@@ -1,7 +1,7 @@
 # DaraApi
 
 C++17 REST service for the Dara Empire Unreal multiplayer game server. The
-starter exposes process health and MySQL readiness over HTTP.
+service exposes process health, MySQL readiness, and recent loot over HTTP.
 
 ## Build and run
 
@@ -37,16 +37,32 @@ make run
 | `GET /health` | 200 | `{"status":"ok"}` |
 | `GET /ready` with MySQL available | 200 | `{"status":"ok"}` |
 | `GET /ready` if MySQL connection or query fails | 503 | `{"status":"database_unavailable"}` |
+| `GET /loot/latest` | 200 | `{"rows":[...]}` |
+| `GET /loot/latest` if MySQL connection or query fails | 503 | `{"error":"database_query_failed"}` |
 | Unsupported method on a known route | 405 | `{"error":"method_not_allowed"}` |
 | Unknown route | 404 | `{"error":"not_found"}` |
 
 `HEAD` returns the corresponding status and headers with an empty body.
 `/ready` opens a connection to the configured database and runs `SELECT 1`.
-The starter contains no game-table queries or migrations.
+`/loot/latest` runs this fixed, read-only query:
+
+```sql
+SELECT * FROM `Lootinfo` ORDER BY `Storetime` DESC LIMIT 10;
+```
+
+The MySQL account needs `SELECT` on `Lootinfo`. The table name must match
+the spelling in MySQL. Each row is a JSON object keyed by column name.
+Values are strings, with SQL NULL represented by JSON null and binary
+values represented as hexadecimal strings prefixed with `0x`.
+
+Server output uses UTC timestamps. MySQL logs identify the operation,
+connection or query stage, elapsed time, and, for failures, the numeric
+MySQL error and SQLSTATE. Error lines contain `ERROR:`.
 
 ```sh
 curl -i http://127.0.0.1:8080/health
 curl -i http://127.0.0.1:8080/ready
+curl -i http://127.0.0.1:8080/loot/latest
 ```
 
 ## GitHub
