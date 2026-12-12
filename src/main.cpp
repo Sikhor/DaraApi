@@ -9,11 +9,13 @@
 
 #include <charconv>
 #include <chrono>
+#include <csignal>
 #include <cstdlib>
 #include <ctime>
 #include <iomanip>
 #include <iostream>
 #include <memory>
+#include <mutex>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -26,6 +28,8 @@ namespace http = beast::http;
 using tcp = net::ip::tcp;
 using Response = http::response<http::string_body>;
 
+std::mutex log_mutex;
+
 template <typename... Parts>
 void log(bool error, const Parts&... parts)
 {
@@ -33,6 +37,7 @@ void log(bool error, const Parts&... parts)
     const auto time = std::chrono::system_clock::to_time_t(now);
     std::tm utc{};
     gmtime_r(&time, &utc);
+    const std::lock_guard<std::mutex> lock(log_mutex);
     auto& output = std::cerr;
     output << std::put_time(&utc, "%Y-%m-%dT%H:%M:%SZ")
            << (error ? " ERROR: " : " INFO: ");
@@ -134,16 +139,17 @@ std::string required_environment(const char* name)
     return value;
 }
 
-unsigned short listen_port()
+unsigned short positive_setting(const char* name, const char* fallback, unsigned short maximum)
 {
-    const auto value = environment("DARA_API_PORT", "8080");
-    unsigned short port = 0;
+    const auto value = environment(name, fallback);
+    unsigned short number = 0;
     const auto end = value.data() + value.size();
-    const auto result = std::from_chars(value.data(), end, port);
-    if (result.ec != std::errc{} || result.ptr != end || port == 0) {
-        throw std::runtime_error("DARA_API_PORT must be between 1 and 65535");
+    const auto result = std::from_chars(value.data(), end, number);
+    if (result.ec != std::errc{} || result.ptr != end || number == 0 || number > maximum) {
+        throw std::runtime_error(std::string(name) + " must be between 1 and " +
+                                 std::to_string(maximum));
     }
-    return port;
+    return number;
 }
 
 class Database {
@@ -158,7 +164,9 @@ public:
               {"OPT_CONNECT_TIMEOUT", 3},
               {"OPT_READ_TIMEOUT", 3},
               {"OPT_WRITE_TIMEOUT", 3},
-          }
+              {"OPT_RECONNECT", false},
+          },
+          driver_(*sql::mysql::get_mysql_driver_instance())
     {
     }
 
@@ -218,6 +226,22 @@ private:
         });
     }
 
+    struct WorkerConnection {
+        explicit WorkerConnection(sql::mysql::MySQL_Driver& driver) : driver(driver)
+        {
+            driver.threadInit();
+        }
+
+        ~WorkerConnection()
+        {
+            connection.reset();
+            driver.threadEnd();
+        }
+
+        sql::mysql::MySQL_Driver& driver;
+        std::unique_ptr<sql::Connection> connection;
+    };
+
     template <typename Run>
     bool run_statement(const char* operation, Run run) const
     {
@@ -228,14 +252,24 @@ private:
         };
         const char* phase = "connection";
         try {
-            log(false, "MySQL ", operation, " connecting");
-            auto* driver = sql::mysql::get_mysql_driver_instance();
-            auto options = options_;
-            std::unique_ptr<sql::Connection> connection(driver->connect(options));
-            log(false, "MySQL ", operation, " connected in ", elapsed(), " ms");
+            // Each process has one Database configuration. A connection stays on its owning thread.
+            thread_local WorkerConnection worker(driver_);
+            if (!worker.connection) {
+                log(false, "MySQL ", operation, " connecting");
+                auto options = options_;
+                worker.connection.reset(driver_.connect(options));
+                log(false, "MySQL ", operation, " connected in ", elapsed(), " ms");
+            }
             phase = "query";
-            std::unique_ptr<sql::Statement> statement(connection->createStatement());
-            const bool success = run(*statement);
+            bool success;
+            try {
+                std::unique_ptr<sql::Statement> statement(worker.connection->createStatement());
+                success = run(*statement);
+            } catch (...) {
+                // A failed statement may leave unread results or a broken connection.
+                worker.connection.reset();
+                throw;
+            }
             log(!success, "MySQL ", operation,
                 success ? " completed in " : " returned an unexpected result after ",
                 elapsed(), " ms total");
@@ -248,25 +282,87 @@ private:
         }
     }
 
-    sql::ConnectOptionsMap options_;
+    const sql::ConnectOptionsMap options_;
+    sql::mysql::MySQL_Driver& driver_;
 };
 
-Response handle_request(const http::request<http::empty_body>& request, const Database& database)
-{
-    auto path = request.target();
-    path = path.substr(0, path.find('?'));
+enum class Readiness { available, unavailable, busy };
 
+class DatabaseWorkers {
+public:
+    DatabaseWorkers(net::io_context& context, const Database& database,
+                    unsigned workers, unsigned queue_limit)
+        : context_(context), database_(database), capacity_(workers + queue_limit), pool_(workers)
+    {
+    }
+
+    ~DatabaseWorkers()
+    {
+        pool_.stop();
+        pool_.join();
+    }
+
+    // Submissions and completions run on the HTTP event loop.
+    template <typename Completion>
+    bool check_readiness(Completion complete)
+    {
+        if (pending_ >= capacity_) {
+            return false;
+        }
+        ++pending_;
+        net::post(pool_, [this, complete = std::move(complete)]() mutable {
+            auto result = Readiness::unavailable;
+            try {
+                if (database_.ready()) {
+                    result = Readiness::available;
+                }
+            } catch (const std::exception&) {
+                log(true, "MySQL readiness worker failed unexpectedly");
+            }
+            net::post(context_, [this, complete = std::move(complete), result] {
+                --pending_;
+                complete(result);
+            });
+        });
+        return true;
+    }
+
+private:
+    net::io_context& context_;
+    const Database& database_;
+    const unsigned capacity_;
+    unsigned pending_ = 0;
+    net::thread_pool pool_;
+};
+
+using Request = http::request<http::empty_body>;
+
+beast::string_view request_path(const Request& request)
+{
+    const auto target = request.target();
+    return target.substr(0, target.find('?'));
+}
+
+bool readable_request(const Request& request)
+{
+    return request.method() == http::verb::get || request.method() == http::verb::head;
+}
+
+Response handle_request(const Request& request, Readiness readiness)
+{
+    const auto path = request_path(request);
     auto status = http::status::ok;
     std::string_view body = R"({"status":"ok"})";
     if (path != "/health" && path != "/ready") {
         status = http::status::not_found;
         body = R"({"error":"not_found"})";
-    } else if (request.method() != http::verb::get && request.method() != http::verb::head) {
+    } else if (!readable_request(request)) {
         status = http::status::method_not_allowed;
         body = R"({"error":"method_not_allowed"})";
-    } else if (path == "/ready" && !database.ready()) {
+    } else if (path == "/ready" && readiness != Readiness::available) {
         status = http::status::service_unavailable;
-        body = R"({"status":"database_unavailable"})";
+        body = readiness == Readiness::busy ? R"({"status":"database_busy"})" :
+                                             R"({"status":"database_unavailable"})";
     }
 
     const auto route = path == "/health" ? "/health" : path == "/ready" ? "/ready" :
@@ -291,7 +387,7 @@ Response handle_request(const http::request<http::empty_body>& request, const Da
 
 class Session : public std::enable_shared_from_this<Session> {
 public:
-    Session(tcp::socket socket, const Database& database)
+    Session(tcp::socket socket, DatabaseWorkers& database)
         : stream_(std::move(socket)), database_(database)
     {
         parser_.header_limit(8192);
@@ -313,7 +409,21 @@ public:
 private:
     void respond()
     {
-        response_ = handle_request(parser_.get(), database_);
+        const auto& request = parser_.get();
+        if (request_path(request) == "/ready" && readable_request(request)) {
+            if (!database_.check_readiness([self = shared_from_this()](Readiness result) {
+                    self->write_response(result);
+                })) {
+                write_response(Readiness::busy);
+            }
+            return;
+        }
+        write_response(Readiness::available);
+    }
+
+    void write_response(Readiness readiness)
+    {
+        response_ = handle_request(parser_.get(), readiness);
         stream_.expires_after(std::chrono::seconds(5));
         http::async_write(stream_, response_,
             [self = shared_from_this()](beast::error_code error, std::size_t) {
@@ -329,10 +439,10 @@ private:
     beast::flat_buffer buffer_{8192};
     http::request_parser<http::empty_body> parser_;
     Response response_;
-    const Database& database_;
+    DatabaseWorkers& database_;
 };
 
-void accept_connections(tcp::acceptor& acceptor, const Database& database)
+void accept_connections(tcp::acceptor& acceptor, DatabaseWorkers& database)
 {
     acceptor.async_accept([&acceptor, &database](beast::error_code error, tcp::socket socket) {
         if (!error) {
@@ -368,12 +478,23 @@ int main(int argc, char* argv[])
         }
 
         const auto address = net::ip::make_address(environment("DARA_API_HOST", "127.0.0.1"));
-        const auto port = listen_port();
+        const auto port = positive_setting("DARA_API_PORT", "8080", 65535);
+        const auto workers = positive_setting("DARA_DB_WORKERS", "4", 64);
+        const auto queue_limit = positive_setting("DARA_DB_QUEUE_LIMIT", "16", 1024);
         net::io_context context{1};
         tcp::acceptor acceptor{context, {address, port}};
 
-        log(false, "DaraApi listening on ", acceptor.local_endpoint());
-        accept_connections(acceptor, database);
+        DatabaseWorkers database_workers(context, database, workers, queue_limit);
+        net::signal_set signals(context, SIGINT, SIGTERM);
+        signals.async_wait([&context](beast::error_code error, int) {
+            if (!error) {
+                context.stop();
+            }
+        });
+
+        log(false, "DaraApi listening on ", acceptor.local_endpoint(), " with ", workers,
+            " database worker(s) and ", queue_limit, " waiting slot(s)");
+        accept_connections(acceptor, database_workers);
         context.run();
     } catch (const std::exception& error) {
         log(true, "DaraApi: ", error.what());

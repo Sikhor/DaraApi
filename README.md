@@ -19,6 +19,8 @@ Set these environment variables through your shell or service manager.
 | `DARA_DB_NAME` | Existing game database name | Required |
 | `DARA_DB_USER` | MySQL service account | Required |
 | `DARA_DB_PASSWORD` | MySQL service account password | Required |
+| `DARA_DB_WORKERS` | Maximum concurrent HTTP database operations, 1–64 | `4` |
+| `DARA_DB_QUEUE_LIMIT` | Additional HTTP database requests that can wait, 1–1024 | `16` |
 
 Keep the password in your local environment or secret manager. Use a dedicated
 MySQL account with access to the game database. Run the starter on loopback or
@@ -37,11 +39,16 @@ make run
 | `GET /health` | 200 | `{"status":"ok"}` |
 | `GET /ready` with MySQL available | 200 | `{"status":"ok"}` |
 | `GET /ready` if MySQL connection or query fails | 503 | `{"status":"database_unavailable"}` |
+| `GET /ready` if the database queue is full | 503 | `{"status":"database_busy"}` |
 | Unsupported method on a known route | 405 | `{"error":"method_not_allowed"}` |
 | Unknown route | 404 | `{"error":"not_found"}` |
 
 `HEAD` returns the corresponding status and headers with an empty body.
-`/ready` opens a connection to the configured database and runs `SELECT 1`.
+`/ready` runs `SELECT 1` on a database worker. Each worker opens its
+connection on first use and reuses it for later requests. A failed operation
+discards that worker's connection. The next operation on that worker opens a
+fresh connection. The worker and queue settings apply to HTTP mode. `/health`
+is handled on the HTTP event loop without a database worker.
 ```sh
 curl -i http://127.0.0.1:8080/health
 curl -i http://127.0.0.1:8080/ready
