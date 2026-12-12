@@ -76,7 +76,7 @@ unsigned write_rows(std::ostream& json, sql::ResultSet& result)
         if (rows++ > 0) {
             json << ',';
         }
-        json << '{';
+        json << "\n  {";
         for (unsigned column = 1; column <= columns; ++column) {
             if (column > 1) {
                 json << ',';
@@ -91,6 +91,9 @@ unsigned write_rows(std::ostream& json, sql::ResultSet& result)
             }
         }
         json << '}';
+    }
+    if (rows > 0) {
+        json << '\n';
     }
     json << ']';
     return rows;

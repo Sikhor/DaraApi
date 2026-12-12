@@ -65,7 +65,7 @@ SELECT * FROM `Lootinfo` ORDER BY `Storetime` DESC LIMIT 10;
 
 The MySQL account needs `SELECT` on `Lootinfo`. The table name must match
 the spelling in MySQL. The result has a `rows` array with one JSON object per
-row. Column values are strings, with SQL NULL represented by JSON null and
+row, printed one row per line. Column values are strings, with SQL NULL represented by JSON null and
 binary values represented as hexadecimal strings prefixed with `0x`.
 
 Standard error carries UTC timestamps, connection and query timings, and
@@ -80,7 +80,7 @@ logs an `ERROR:` line with the MySQL error code and SQLSTATE.
 
 `Test2` runs `CALL sp_GetHarvestLeaders();` using the configured database.
 It prints each row-producing result set as an array in the JSON
-`resultSets` array, using the same column format as `Test1`. The MySQL
+`resultSets` array, with one row per line as in `Test1`. The MySQL
 account needs `EXECUTE` on the procedure. The HTTP listener is skipped.
 
 ## GitHub
