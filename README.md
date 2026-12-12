@@ -112,6 +112,26 @@ It prints each row-producing result set as an array in the JSON
 `resultSets` array, with one row per line as in `Test1`. The MySQL
 account needs `EXECUTE` on the procedure. The HTTP listener is skipped.
 
+## API benchmark
+
+Requires Python 3 and curl. By default, the script sends 100 requests to
+`POST http://gameinfo.daraempire.com:9025/QuestGetOpen`. Ten concurrent
+clients each make ten sequential requests using `MeRobot`.
+
+```sh
+./scripts/benchmark_api.py
+./scripts/benchmark_api.py --path /QuestGetOpen --data '{"charName":"OtherCharacter"}'
+```
+
+Repeat `--data` once per client to test distinct users, or use one payload
+for all clients. Use `--base-url`, `--users`, and `--requests` to change the
+destination or workload. Only benchmark routes you intend to call repeatedly.
+
+The script reports HTTP statuses, curl failures, throughput in attempts
+per second, and latency for successful requests, including p95. Each
+request uses a fresh curl process and connection. The script discards
+response bodies and exits nonzero if any request fails.
+
 ## GitHub
 
 The expected SSH remote is `git@github.com:sikhor/DaraApi.git`. To create the
