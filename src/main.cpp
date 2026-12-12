@@ -1,3 +1,5 @@
+#include "quest.h"
+
 #include <boost/asio.hpp>
 #include <boost/beast.hpp>
 #include <cppconn/datatype.h>
@@ -177,6 +179,14 @@ public:
         });
     }
 
+    bool open_quests(const std::string& character_name, std::string& body) const
+    {
+        return run_statement("sp_QuestGetOpen", [&](sql::Statement& statement) {
+            body = quest::get_open(statement, character_name);
+            return true;
+        });
+    }
+
     bool latest_loot(std::string& body) const
     {
         return query("latest loot",
@@ -303,25 +313,24 @@ public:
     }
 
     // Submissions and completions run on the HTTP event loop.
-    template <typename Completion>
-    bool check_readiness(Completion complete)
+    template <typename Work, typename Completion>
+    bool submit(Work work, Completion complete)
     {
         if (pending_ >= capacity_) {
             return false;
         }
         ++pending_;
-        net::post(pool_, [this, complete = std::move(complete)]() mutable {
-            auto result = Readiness::unavailable;
+        net::post(pool_, [this, work = std::move(work), complete = std::move(complete)]() mutable {
+            std::string body;
+            bool success = false;
             try {
-                if (database_.ready()) {
-                    result = Readiness::available;
-                }
+                success = work(database_, body);
             } catch (const std::exception&) {
-                log(true, "MySQL readiness worker failed unexpectedly");
+                log(true, "MySQL worker failed unexpectedly");
             }
-            net::post(context_, [this, complete = std::move(complete), result] {
+            net::post(context_, [this, complete = std::move(complete), success, body = std::move(body)]() mutable {
                 --pending_;
-                complete(result);
+                complete(success, std::move(body));
             });
         });
         return true;
@@ -335,7 +344,7 @@ private:
     net::thread_pool pool_;
 };
 
-using Request = http::request<http::empty_body>;
+using Request = http::request<http::string_body>;
 
 beast::string_view request_path(const Request& request)
 {
@@ -346,6 +355,27 @@ beast::string_view request_path(const Request& request)
 bool readable_request(const Request& request)
 {
     return request.method() == http::verb::get || request.method() == http::verb::head;
+}
+
+Response json_response(const Request& request, beast::string_view route, http::status status,
+                       std::string_view body, const char* allow = nullptr)
+{
+    const auto method = request.method() == http::verb::unknown ? "UNKNOWN" :
+                        http::to_string(request.method());
+    log(static_cast<unsigned>(status) >= 500, "HTTP ", method, ' ', route,
+        " returned ", static_cast<unsigned>(status));
+
+    Response response{status, request.version()};
+    response.set(http::field::content_type, "application/json");
+    if (allow) {
+        response.set(http::field::allow, allow);
+    }
+    response.keep_alive(false);
+    response.content_length(body.size());
+    if (request.method() != http::verb::head) {
+        response.body() = body;
+    }
+    return response;
 }
 
 Response handle_request(const Request& request, Readiness readiness)
@@ -367,22 +397,8 @@ Response handle_request(const Request& request, Readiness readiness)
 
     const auto route = path == "/health" ? "/health" : path == "/ready" ? "/ready" :
                        "<unknown route>";
-    const auto method = request.method() == http::verb::unknown ? "UNKNOWN" :
-                        http::to_string(request.method());
-    log(static_cast<unsigned>(status) >= 500, "HTTP ", method, ' ', route,
-        " returned ", static_cast<unsigned>(status));
-
-    Response response{status, request.version()};
-    response.set(http::field::content_type, "application/json");
-    if (status == http::status::method_not_allowed) {
-        response.set(http::field::allow, "GET, HEAD");
-    }
-    response.keep_alive(false);
-    response.content_length(body.size());
-    if (request.method() != http::verb::head) {
-        response.body() = body;
-    }
-    return response;
+    return json_response(request, route, status, body,
+                         status == http::status::method_not_allowed ? "GET, HEAD" : nullptr);
 }
 
 class Session : public std::enable_shared_from_this<Session> {
@@ -391,6 +407,7 @@ public:
         : stream_(std::move(socket)), database_(database)
     {
         parser_.header_limit(8192);
+        parser_.body_limit(16384);
     }
 
     void run()
@@ -400,6 +417,9 @@ public:
             [self = shared_from_this()](beast::error_code error, std::size_t) {
                 if (!error) {
                     self->respond();
+                } else if (error == http::error::body_limit &&
+                           request_path(self->parser_.get()) == "/QuestGetOpen") {
+                    self->write_quest(http::status::payload_too_large, R"({"error":"payload_too_large"})");
                 } else if (error != http::error::end_of_stream) {
                     log(true, "HTTP request read failed: ", error.message());
                 }
@@ -410,10 +430,20 @@ private:
     void respond()
     {
         const auto& request = parser_.get();
+        if (request_path(request) == "/QuestGetOpen") {
+            if (request.method() != http::verb::post) {
+                write_quest(http::status::method_not_allowed, R"({"error":"method_not_allowed"})", "POST");
+                return;
+            }
+            read_quest_body();
+            return;
+        }
         if (request_path(request) == "/ready" && readable_request(request)) {
-            if (!database_.check_readiness([self = shared_from_this()](Readiness result) {
-                    self->write_response(result);
-                })) {
+            if (!database_.submit(
+                    [](const Database& database, std::string&) { return database.ready(); },
+                    [self = shared_from_this()](bool success, std::string) {
+                        self->write_response(success ? Readiness::available : Readiness::unavailable);
+                    })) {
                 write_response(Readiness::busy);
             }
             return;
@@ -421,9 +451,62 @@ private:
         write_response(Readiness::available);
     }
 
+    void read_quest_body()
+    {
+        if (parser_.is_done()) {
+            submit_quest();
+            return;
+        }
+        stream_.expires_after(std::chrono::seconds(5));
+        http::async_read(stream_, buffer_, parser_,
+            [self = shared_from_this()](beast::error_code error, std::size_t) {
+                if (!error) {
+                    self->submit_quest();
+                } else if (error == http::error::body_limit) {
+                    self->write_quest(http::status::payload_too_large, R"({"error":"payload_too_large"})");
+                } else {
+                    log(true, "HTTP quest body read failed: ", error.message());
+                    self->write_quest(http::status::bad_request, R"({"error":"invalid_request_body"})");
+                }
+            });
+    }
+
+    void submit_quest()
+    {
+        auto name = quest::parse_character_name(parser_.get().body());
+        if (!name) {
+            write_quest(http::status::bad_request, R"({"error":"invalid_char_name"})");
+            return;
+        }
+        if (!database_.submit(
+                [name = std::move(*name)](const Database& database, std::string& body) {
+                    return database.open_quests(name, body);
+                },
+                [self = shared_from_this()](bool success, std::string body) {
+                    if (success) {
+                        self->write_quest(http::status::ok, body);
+                    } else {
+                        self->write_quest(http::status::service_unavailable,
+                                          R"({"error":"database_unavailable"})");
+                    }
+                })) {
+            write_quest(http::status::service_unavailable, R"({"error":"database_busy"})");
+        }
+    }
+
+    void write_quest(http::status status, std::string_view body, const char* allow = nullptr)
+    {
+        write(json_response(parser_.get(), "/QuestGetOpen", status, body, allow));
+    }
+
     void write_response(Readiness readiness)
     {
-        response_ = handle_request(parser_.get(), readiness);
+        write(handle_request(parser_.get(), readiness));
+    }
+
+    void write(Response response)
+    {
+        response_ = std::move(response);
         stream_.expires_after(std::chrono::seconds(5));
         http::async_write(stream_, response_,
             [self = shared_from_this()](beast::error_code error, std::size_t) {
@@ -437,7 +520,7 @@ private:
 
     beast::tcp_stream stream_;
     beast::flat_buffer buffer_{8192};
-    http::request_parser<http::empty_body> parser_;
+    http::request_parser<http::string_body> parser_;
     Response response_;
     DatabaseWorkers& database_;
 };

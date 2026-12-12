@@ -6,8 +6,9 @@ service exposes process health and MySQL readiness over HTTP.
 ## Build and run
 
 Install a C++17 compiler, CMake 3.16 or later, Make, Boost 1.70 or later, and
-MySQL Connector/C++ with the JDBC API. On Ubuntu, the corresponding packages
-include `build-essential`, `cmake`, `libboost-dev`, and `libmysqlcppconn-dev`.
+MySQL Connector/C++ with the JDBC API, and json-c 0.15 or later. On Ubuntu,
+install `build-essential`, `cmake`, `libboost-dev`, `libmysqlcppconn-dev`, and
+`libjson-c-dev`.
 
 Set these environment variables through your shell or service manager.
 
@@ -40,7 +41,7 @@ make run
 | `GET /ready` with MySQL available | 200 | `{"status":"ok"}` |
 | `GET /ready` if MySQL connection or query fails | 503 | `{"status":"database_unavailable"}` |
 | `GET /ready` if the database queue is full | 503 | `{"status":"database_busy"}` |
-| Unsupported method on a known route | 405 | `{"error":"method_not_allowed"}` |
+| Unsupported method on `/health` or `/ready` | 405 | `{"error":"method_not_allowed"}` |
 | Unknown route | 404 | `{"error":"not_found"}` |
 
 `HEAD` returns the corresponding status and headers with an empty body.
@@ -52,6 +53,27 @@ is handled on the HTTP event loop without a database worker.
 ```sh
 curl -i http://127.0.0.1:8080/health
 curl -i http://127.0.0.1:8080/ready
+```
+
+## Quest API
+
+`POST /QuestGetOpen` takes a JSON object with a nonempty string `charName`.
+It calls `sp_QuestGetOpen` in the configured database. The MySQL account
+needs `EXECUTE` on that procedure. The response is `{"rows":[...]}` using
+the same selected fields as the Node-RED flow. For example, the MySQL
+`QuestId` column is returned as `QuestID`. An empty result returns `{"rows":[]}`.
+
+| Status | Meaning |
+| --- | --- |
+| 200 | Quest rows returned |
+| 400 | Invalid JSON or missing, empty, or non-string `charName` |
+| 405 | Method other than POST |
+| 413 | Request body exceeds 16 KiB |
+| 503 | Database unavailable or database queue full |
+
+```sh
+curl -i http://127.0.0.1:8080/QuestGetOpen \
+  -H 'Content-Type: application/json' --data '{"charName":"ExampleCharacter"}'
 ```
 
 ## One-off MySQL test
