@@ -33,7 +33,7 @@ void log(bool error, const Parts&... parts)
     const auto time = std::chrono::system_clock::to_time_t(now);
     std::tm utc{};
     gmtime_r(&time, &utc);
-    auto& output = error ? std::cerr : std::cout;
+    auto& output = std::cerr;
     output << std::put_time(&utc, "%Y-%m-%dT%H:%M:%SZ")
            << (error ? " ERROR: " : " INFO: ");
     (output << ... << parts) << std::endl;
@@ -211,10 +211,9 @@ Response handle_request(const http::request<http::empty_body>& request, const Da
     auto path = request.target();
     path = path.substr(0, path.find('?'));
 
-    const bool loot_path = path == "/loot/latest";
     auto status = http::status::ok;
-    std::string body = R"({"status":"ok"})";
-    if (path != "/health" && path != "/ready" && !loot_path) {
+    std::string_view body = R"({"status":"ok"})";
+    if (path != "/health" && path != "/ready") {
         status = http::status::not_found;
         body = R"({"error":"not_found"})";
     } else if (request.method() != http::verb::get && request.method() != http::verb::head) {
@@ -223,13 +222,10 @@ Response handle_request(const http::request<http::empty_body>& request, const Da
     } else if (path == "/ready" && !database.ready()) {
         status = http::status::service_unavailable;
         body = R"({"status":"database_unavailable"})";
-    } else if (loot_path && !database.latest_loot(body)) {
-        status = http::status::service_unavailable;
-        body = R"({"error":"database_query_failed"})";
     }
 
     const auto route = path == "/health" ? "/health" : path == "/ready" ? "/ready" :
-                       loot_path ? "/loot/latest" : "<unknown route>";
+                       "<unknown route>";
     const auto method = request.method() == http::verb::unknown ? "UNKNOWN" :
                         http::to_string(request.method());
     log(static_cast<unsigned>(status) >= 500, "HTTP ", method, ' ', route,
@@ -306,10 +302,23 @@ void accept_connections(tcp::acceptor& acceptor, const Database& database)
 }
 } // namespace
 
-int main()
+int main(int argc, char* argv[])
 {
+    if (argc > 2 || (argc == 2 && std::string_view(argv[1]) != "Test1")) {
+        log(true, "Usage: DaraApi [Test1]");
+        return EXIT_FAILURE;
+    }
     try {
         const Database database;
+        if (argc == 2) {
+            std::string rows;
+            if (!database.latest_loot(rows)) {
+                return EXIT_FAILURE;
+            }
+            std::cout << rows << std::endl;
+            return std::cout ? EXIT_SUCCESS : EXIT_FAILURE;
+        }
+
         const auto address = net::ip::make_address(environment("DARA_API_HOST", "127.0.0.1"));
         const auto port = listen_port();
         net::io_context context{1};

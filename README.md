@@ -1,7 +1,7 @@
 # DaraApi
 
 C++17 REST service for the Dara Empire Unreal multiplayer game server. The
-service exposes process health, MySQL readiness, and recent loot over HTTP.
+service exposes process health and MySQL readiness over HTTP.
 
 ## Build and run
 
@@ -37,33 +37,40 @@ make run
 | `GET /health` | 200 | `{"status":"ok"}` |
 | `GET /ready` with MySQL available | 200 | `{"status":"ok"}` |
 | `GET /ready` if MySQL connection or query fails | 503 | `{"status":"database_unavailable"}` |
-| `GET /loot/latest` | 200 | `{"rows":[...]}` |
-| `GET /loot/latest` if MySQL connection or query fails | 503 | `{"error":"database_query_failed"}` |
 | Unsupported method on a known route | 405 | `{"error":"method_not_allowed"}` |
 | Unknown route | 404 | `{"error":"not_found"}` |
 
 `HEAD` returns the corresponding status and headers with an empty body.
 `/ready` opens a connection to the configured database and runs `SELECT 1`.
-`/loot/latest` runs this fixed, read-only query:
+```sh
+curl -i http://127.0.0.1:8080/health
+curl -i http://127.0.0.1:8080/ready
+```
+
+## One-off MySQL test
+
+From the repository directory, load your local `.env` and run the test:
+
+```sh
+make build
+(set -a; source ./.env && ./build/DaraApi Test1)
+```
+
+`Test1` connects to MySQL, runs the read-only query below, prints the result
+as JSON to standard output, and exits. The HTTP listener is skipped.
 
 ```sql
 SELECT * FROM `Lootinfo` ORDER BY `Storetime` DESC LIMIT 10;
 ```
 
 The MySQL account needs `SELECT` on `Lootinfo`. The table name must match
-the spelling in MySQL. Each row is a JSON object keyed by column name.
-Values are strings, with SQL NULL represented by JSON null and binary
-values represented as hexadecimal strings prefixed with `0x`.
+the spelling in MySQL. The result has a `rows` array with one JSON object per
+row. Column values are strings, with SQL NULL represented by JSON null and
+binary values represented as hexadecimal strings prefixed with `0x`.
 
-Server output uses UTC timestamps. MySQL logs identify the operation,
-connection or query stage, elapsed time, and, for failures, the numeric
-MySQL error and SQLSTATE. Error lines contain `ERROR:`.
-
-```sh
-curl -i http://127.0.0.1:8080/health
-curl -i http://127.0.0.1:8080/ready
-curl -i http://127.0.0.1:8080/loot/latest
-```
+Standard error carries UTC timestamps, connection and query timings, and
+row counts. If the connection or query fails, the command exits nonzero and
+logs an `ERROR:` line with the MySQL error code and SQLSTATE.
 
 ## GitHub
 
