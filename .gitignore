@@ -1,11 +1,7 @@
-__pycache__/
-*.py[cod]
-.venv/
+/build/
+/cmake-build-*/
 .env
 .env.*
 *.pem
 *.key
 secrets/
-build/
-dist/
-*.egg-info/

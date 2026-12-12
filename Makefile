@@ -1,10 +1,9 @@
-PYTHON ?= python3
-HOST ?= 127.0.0.1
-PORT ?= 8080
+BUILD_DIR ?= build
 
-.PHONY: run test
-run:
-	$(PYTHON) -m dara_api --host "$(HOST)" --port "$(PORT)"
+.PHONY: build run
+build:
+	cmake -S . -B "$(BUILD_DIR)"
+	cmake --build "$(BUILD_DIR)"
 
-test:
-	$(PYTHON) -m unittest discover -s tests -v
+run: build
+	"./$(BUILD_DIR)/DaraApi"
