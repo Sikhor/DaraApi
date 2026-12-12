@@ -66,6 +66,36 @@ bool binary_column(int type)
            type == sql::DataType::LONGVARBINARY || type == sql::DataType::GEOMETRY;
 }
 
+unsigned write_rows(std::ostream& json, sql::ResultSet& result)
+{
+    auto* metadata = result.getMetaData();
+    const auto columns = metadata->getColumnCount();
+    json << '[';
+    unsigned rows = 0;
+    while (result.next()) {
+        if (rows++ > 0) {
+            json << ',';
+        }
+        json << '{';
+        for (unsigned column = 1; column <= columns; ++column) {
+            if (column > 1) {
+                json << ',';
+            }
+            json_string(json, metadata->getColumnLabel(column).asStdString());
+            json << ':';
+            if (result.isNull(column)) {
+                json << "null";
+            } else {
+                json_string(json, result.getString(column).asStdString(),
+                            binary_column(metadata->getColumnType(column)));
+            }
+        }
+        json << '}';
+    }
+    json << ']';
+    return rows;
+}
+
 const char* mysql_error_description(int code)
 {
     switch (code) {
@@ -74,6 +104,8 @@ const char* mysql_error_description(int code)
         case 1142:
         case 1143:
         case 1227: return "insufficient SQL privileges";
+        case 1370: return "stored routine access denied (check EXECUTE privilege)";
+        case 1305: return "stored routine does not exist";
         case 1049: return "database does not exist";
         case 1146: return "table does not exist (check schema and table name case)";
         case 1054: return "column does not exist";
@@ -139,34 +171,36 @@ public:
         return query("latest loot",
                      "SELECT * FROM `Lootinfo` ORDER BY `Storetime` DESC LIMIT 10",
                      [&body](sql::ResultSet& result) {
-            auto* metadata = result.getMetaData();
-            const auto columns = metadata->getColumnCount();
             std::ostringstream json;
-            json << R"({"rows":[)";
-            unsigned rows = 0;
-            while (result.next()) {
-                if (rows++ > 0) {
-                    json << ',';
-                }
-                json << '{';
-                for (unsigned column = 1; column <= columns; ++column) {
-                    if (column > 1) {
+            json << R"({"rows":)";
+            const auto rows = write_rows(json, result);
+            json << '}';
+            body = json.str();
+            log(false, "Latest loot returned ", rows, " row(s)");
+            return true;
+        });
+    }
+
+    bool harvest_leaders(std::string& body) const
+    {
+        return run_statement("sp_GetHarvestLeaders", [&body](sql::Statement& statement) {
+            std::ostringstream json;
+            json << R"({"resultSets":[)";
+            auto has_rows = statement.execute("CALL sp_GetHarvestLeaders()");
+            unsigned sets = 0;
+            while (has_rows || statement.getUpdateCount() != static_cast<uint64_t>(-1)) {
+                if (has_rows) {
+                    if (sets++ > 0) {
                         json << ',';
                     }
-                    json_string(json, metadata->getColumnLabel(column).asStdString());
-                    json << ':';
-                    if (result.isNull(column)) {
-                        json << "null";
-                    } else {
-                        json_string(json, result.getString(column).asStdString(),
-                                    binary_column(metadata->getColumnType(column)));
-                    }
+                    std::unique_ptr<sql::ResultSet> result(statement.getResultSet());
+                    const auto rows = write_rows(json, *result);
+                    log(false, "sp_GetHarvestLeaders result set ", sets, " returned ", rows, " row(s)");
                 }
-                json << '}';
+                has_rows = statement.getMoreResults();
             }
             json << "]}";
             body = json.str();
-            log(false, "Latest loot returned ", rows, " row(s)");
             return true;
         });
     }
@@ -174,6 +208,15 @@ public:
 private:
     template <typename Consumer>
     bool query(const char* operation, const char* statement_text, Consumer consume) const
+    {
+        return run_statement(operation, [&](sql::Statement& statement) {
+            std::unique_ptr<sql::ResultSet> result(statement.executeQuery(statement_text));
+            return consume(*result);
+        });
+    }
+
+    template <typename Run>
+    bool run_statement(const char* operation, Run run) const
     {
         const auto started = std::chrono::steady_clock::now();
         const auto elapsed = [started] {
@@ -189,8 +232,7 @@ private:
             log(false, "MySQL ", operation, " connected in ", elapsed(), " ms");
             phase = "query";
             std::unique_ptr<sql::Statement> statement(connection->createStatement());
-            std::unique_ptr<sql::ResultSet> result(statement->executeQuery(statement_text));
-            const bool success = consume(*result);
+            const bool success = run(*statement);
             log(!success, "MySQL ", operation,
                 success ? " completed in " : " returned an unexpected result after ",
                 elapsed(), " ms total");
@@ -304,15 +346,18 @@ void accept_connections(tcp::acceptor& acceptor, const Database& database)
 
 int main(int argc, char* argv[])
 {
-    if (argc > 2 || (argc == 2 && std::string_view(argv[1]) != "Test1")) {
-        log(true, "Usage: DaraApi [Test1]");
+    const std::string_view command = argc == 2 ? argv[1] : "";
+    if (argc > 2 || (argc == 2 && command != "Test1" && command != "Test2")) {
+        log(true, "Usage: DaraApi [Test1|Test2]");
         return EXIT_FAILURE;
     }
     try {
         const Database database;
         if (argc == 2) {
             std::string rows;
-            if (!database.latest_loot(rows)) {
+            const bool success = command == "Test1" ? database.latest_loot(rows) :
+                                 database.harvest_leaders(rows);
+            if (!success) {
                 return EXIT_FAILURE;
             }
             std::cout << rows << std::endl;

@@ -72,6 +72,17 @@ Standard error carries UTC timestamps, connection and query timings, and
 row counts. If the connection or query fails, the command exits nonzero and
 logs an `ERROR:` line with the MySQL error code and SQLSTATE.
 
+### Harvest leaders
+
+```sh
+(set -a; source ./.env && ./build/DaraApi Test2)
+```
+
+`Test2` runs `CALL sp_GetHarvestLeaders();` using the configured database.
+It prints each row-producing result set as an array in the JSON
+`resultSets` array, using the same column format as `Test1`. The MySQL
+account needs `EXECUTE` on the procedure. The HTTP listener is skipped.
+
 ## GitHub
 
 The expected SSH remote is `git@github.com:sikhor/DaraApi.git`. To create the
