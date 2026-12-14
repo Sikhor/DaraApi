@@ -25,13 +25,24 @@ struct QuestXAdminListItem {
     QuestXAdminMetadata metadata{};
 };
 
-struct QuestXAdminQuest {
+struct QuestXAdminPublication {
     std::uint32_t questVersion{};
     std::optional<std::string> publishedBy{};
     std::optional<std::string> publishedAt{};
     std::optional<std::string> changeComment{};
-    QuestXAdminMetadata metadata{};
+};
+
+struct QuestXAdminSnapshot : QuestXAdminPublication {
     QuestXDefinition definition{};
+};
+
+struct QuestXAdminQuest : QuestXAdminSnapshot {
+    QuestXAdminMetadata metadata{};
+};
+
+struct QuestXAdminHistory {
+    std::string questId;
+    std::vector<QuestXAdminPublication> versions;
 };
 
 struct QuestXAdminFaction {
@@ -65,6 +76,8 @@ struct QuestXAdminListResponse {
 };
 
 struct GetQuest { std::string questId; };
+struct GetVersions { std::string questId; };
+struct GetVersion { std::string questId; int version; };
 struct GetReferenceData {};
 struct QuestPayload {
     std::string json;
@@ -85,7 +98,7 @@ struct SaveResult {
     std::string modifiedBy, modifiedAt;
 };
 struct Issue { const char* code; const char* message; };
-using Query = std::variant<QuestXAdminListRequest, GetQuest, GetReferenceData,
+using Query = std::variant<QuestXAdminListRequest, GetQuest, GetReferenceData, GetVersions, GetVersion,
                            ValidateQuest, SaveQuest, SetEnabled>;
 
 struct Response {

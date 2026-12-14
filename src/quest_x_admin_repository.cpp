@@ -217,9 +217,9 @@ QuestXAdminListItem readAdminListItem(sql::ResultSet& row)
     return value;
 }
 
-QuestXAdminQuest readAdminQuest(sql::ResultSet& row)
+QuestXAdminPublication readPublication(sql::ResultSet& row)
 {
-    QuestXAdminQuest value;
+    QuestXAdminPublication value;
     value.questVersion = row.getUInt("QuestVersion");
     if (!row.isNull("PublishedBy")) {
         value.publishedBy = stringValue(row, "PublishedBy");
@@ -230,9 +230,17 @@ QuestXAdminQuest readAdminQuest(sql::ResultSet& row)
     if (!row.isNull("ChangeComment")) {
         value.changeComment = stringValue(row, "ChangeComment");
     }
-    value.metadata = readAdminMetadata(row);
-    value.definition = readDefinition(row);
     return value;
+}
+
+QuestXAdminSnapshot readSnapshot(sql::ResultSet& row)
+{
+    return {readPublication(row), readDefinition(row)};
+}
+
+QuestXAdminQuest readAdminQuest(sql::ResultSet& row)
+{
+    return {readSnapshot(row), readAdminMetadata(row)};
 }
 
 QuestXAdminFaction readAdminFaction(sql::ResultSet& row)
@@ -341,6 +349,60 @@ QuestXAdminQuest read(sql::Statement& statement, const GetQuest& query)
             collect(rewards.factionRewards, readFactionReward));
     statement.executeUpdate("SET @qx_id=NULL");
     return quest;
+}
+
+QuestXAdminHistory read(sql::Statement& statement, const GetVersions& query)
+{
+    // Purged quests can retain snapshots. Confirm the quest still exists using
+    // the public admin procedure, without requiring direct access to Quests.
+    const auto current = read(statement, GetQuest{query.questId});
+    QuestXAdminHistory history{current.definition.questId, {}};
+    std::unique_ptr<sql::PreparedStatement> bind(
+        statement.getConnection()->prepareStatement("SET @qx_id=?"));
+    bind->setString(1, history.questId);
+    bind->executeUpdate();
+    results(statement, "CALL sp_QuestGetVersions(@qx_id)", collect(history.versions, readPublication));
+    statement.executeUpdate("SET @qx_id=NULL");
+    return history;
+}
+
+std::optional<QuestXAdminSnapshot> read(sql::Statement& statement, const GetVersion& query)
+{
+    std::unique_ptr<sql::PreparedStatement> bind(
+        statement.getConnection()->prepareStatement("SET @qx_id=?, @qx_version=?"));
+    bind->setString(1, query.questId);
+    bind->setInt(2, query.version);
+    bind->executeUpdate();
+
+    QuestXAdminSnapshot snapshot;
+    bool found = false;
+    auto& definition = snapshot.definition;
+    results(statement, "CALL sp_QuestGetVersion(@qx_id,@qx_version)",
+            [&](sql::ResultSet& rows) {
+                found = rows.next();
+                if (found) snapshot = readSnapshot(rows);
+            },
+            collect(definition.steps, readStep),
+            [&](sql::ResultSet& rows) {
+                while (rows.next()) {
+                    auto rule = readRequirement(rows);
+                    if (rule.group == 0) {
+                        definition.questReqId = rule.target;
+                    } else {
+                        definition.requirements.push_back(std::move(rule));
+                    }
+                }
+            });
+    if (found) {
+        auto& rewards = definition.rewards;
+        results(statement, "CALL sp_QuestGetRewards(@qx_id,@qx_version)",
+                collect(rewards.guaranteed, readReward),
+                collect(rewards.selectable, readReward),
+                collect(rewards.factionRewards, readFactionReward));
+    }
+    statement.executeUpdate("SET @qx_id=NULL,@qx_version=NULL");
+    if (!found) return std::nullopt;
+    return snapshot;
 }
 
 QuestXAdminReferenceData read(sql::Statement& statement, const GetReferenceData&)

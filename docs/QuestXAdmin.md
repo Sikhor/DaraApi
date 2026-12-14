@@ -1,6 +1,6 @@
 # QuestXAdmin API
 
-The three read endpoints accept GET requests with UTF-8 URL-encoded query parameters and no body.
+The five read endpoints accept GET requests with UTF-8 URL-encoded query parameters and no body.
 Access is controlled by the deployment network. Anyone who can reach the API can read
 disabled quests and staff metadata, publish new versions and toggle availability.
 There is no application authentication. Audit records use the server setting
@@ -280,6 +280,55 @@ such as actions, classes, zones and reward IDs have no authoritative list here.
 }
 ```
 
+## GET /api/QuestXAdmin/GetVersions
+
+Supply a single `questId` of up to 255 characters. For example,
+`/api/QuestXAdmin/GetVersions?questId=__TEST_J` returns HTTP 200 with
+publications ordered by descending version. The newest entry supplies
+`currentVersion`. Dates are UTC. Imported publications can have null attribution
+and comments. A missing current quest returns HTTP 404 with `QUEST_NOT_FOUND`.
+
+```json
+{
+  "success": true,
+  "questId": "__TEST_J",
+  "currentVersion": 2,
+  "versions": [
+    {
+      "questVersion": 2,
+      "publishedBy": "DaraApi",
+      "publishedAt": "2026-12-14T12:30:00Z",
+      "changeComment": "Updated objectives"
+    },
+    {
+      "questVersion": 1,
+      "publishedBy": null,
+      "publishedAt": "2026-12-14T12:00:00Z",
+      "changeComment": null
+    }
+  ]
+}
+```
+
+## GET /api/QuestXAdmin/GetVersion
+
+Example request `/api/QuestXAdmin/GetVersion?questId=__TEST_J&version=1`.
+Supply the quest ID and a decimal integer from 1 to 2147483647, the range
+accepted by the stored procedure's signed INT parameter. Invalid or missing
+versions return HTTP 400. An absent snapshot returns HTTP 404 with
+`QUEST_VERSION_NOT_FOUND`.
+
+HTTP 200 returns `success: true` and the complete `quest` object shown under
+GetQuest, omitting `isEnabled`, `createdBy`, `modifiedBy` and `modifiedAt`.
+The definition, steps, requirements, three reward collections and publication
+fields all belong to the requested version. Legacy group zero appears only in
+`questReqId`. Disabled requirements and rewards are included.
+
+Snapshots are read-only. To republish historical content, review it and submit
+the snapshot's `quest` to SaveQuest with the current published version as
+`expectedVersion` and a new outer `changeComment`. This creates one new version
+and preserves the quest's current enabled state.
+
 ## Write requests
 
 Send POST with `Content-Type: application/json`, no query string, and at most
@@ -353,8 +402,8 @@ Use `errorCode` for localization. For example, an unknown quest returns HTTP 404
 
 | Status | Codes |
 |---|---|
-| 400 | INVALID_QUERY_PARAMETERS (including duplicate or unknown keys), INVALID_LIST_PARAMETERS, QUEST_ID_REQUIRED, INVALID_REQUEST, EXPECTED_VERSION_REQUIRED, INVALID_CHANGE_COMMENT |
-| 404 | QUEST_NOT_FOUND |
+| 400 | INVALID_QUERY_PARAMETERS (including duplicate or unknown keys), INVALID_LIST_PARAMETERS, QUEST_ID_REQUIRED, INVALID_QUEST_VERSION, INVALID_REQUEST, EXPECTED_VERSION_REQUIRED, INVALID_CHANGE_COMMENT |
+| 404 | QUEST_NOT_FOUND, QUEST_VERSION_NOT_FOUND |
 | 405 | METHOD_NOT_ALLOWED (Allow header specifies GET or POST) |
 | 409 | QUEST_ALREADY_EXISTS, QUEST_ID_RESERVED, QUEST_ID_MISMATCH, QUEST_VERSION_CONFLICT |
 | 413 | PAYLOAD_TOO_LARGE |

@@ -42,6 +42,22 @@ Response dispatch(sql::Statement& statement, const T& request, const std::string
     return serialize(read(statement, request));
 }
 
+Response dispatch(sql::Statement& statement, const GetVersions& request, const std::string&)
+{
+    auto history = read(statement, request);
+    if (history.versions.empty())
+        return error(404, "QUEST_NOT_FOUND", "The requested quest does not exist.");
+    return serialize(history);
+}
+
+Response dispatch(sql::Statement& statement, const GetVersion& request, const std::string&)
+{
+    auto snapshot = read(statement, request);
+    if (!snapshot)
+        return error(404, "QUEST_VERSION_NOT_FOUND", "The requested quest version does not exist.");
+    return serialize(*snapshot);
+}
+
 Response dispatch(sql::Statement& statement, const ValidateQuest& request, const std::string&)
 {
     auto problem = validate(statement, request);

@@ -2,6 +2,8 @@
 #include "quest_x_admin.h"
 
 namespace quest_x {
+Response serialize(const QuestXAdminHistory& history);
+Response serialize(const QuestXAdminSnapshot& snapshot);
 Response serialize(const QuestXAdminQuest& quest);
 Response serialize(const QuestXAdminListResponse& list);
 Response serialize(const QuestXAdminReferenceData& data);

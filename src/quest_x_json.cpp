@@ -20,6 +20,8 @@ void append(json_object*, const QuestXRewards&);
 void append(json_object*, const QuestXDefinition&);
 void append(json_object*, const QuestXAdminMetadata&);
 void append(json_object*, const QuestXAdminListItem&);
+void append(json_object*, const QuestXAdminPublication&);
+void append(json_object*, const QuestXAdminSnapshot&);
 void append(json_object*, const QuestXAdminQuest&);
 void append(json_object*, const QuestXAdminFaction&);
 void append(json_object*, const QuestXAdminTimeline&);
@@ -231,14 +233,24 @@ void append(json_object* out, const QuestXAdminListItem& value)
     append(out, value.metadata);
 }
 
-void append(json_object* out, const QuestXAdminQuest& value)
+void append(json_object* out, const QuestXAdminPublication& value)
 {
     put(out, "questVersion", value.questVersion);
     put(out, "publishedBy", value.publishedBy);
     put(out, "publishedAt", value.publishedAt);
     put(out, "changeComment", value.changeComment);
-    append(out, value.metadata);
+}
+
+void append(json_object* out, const QuestXAdminSnapshot& value)
+{
+    append(out, static_cast<const QuestXAdminPublication&>(value));
     append(out, value.definition);
+}
+
+void append(json_object* out, const QuestXAdminQuest& value)
+{
+    append(out, static_cast<const QuestXAdminSnapshot&>(value));
+    append(out, value.metadata);
 }
 
 void append(json_object* out, const QuestXAdminFaction& value)
@@ -272,6 +284,23 @@ Response finish(Json& out, unsigned status = 200)
     return {status, json_object_to_json_string_ext(out.get(), JSON_C_TO_STRING_PLAIN)};
 }
 } // namespace
+
+Response serialize(const QuestXAdminHistory& history)
+{
+    Json out(json_object_new_object(), json_object_put);
+    put(out.get(), "questId", history.questId);
+    // The procedure orders newest first. Use the same result for the list and its version.
+    put(out.get(), "currentVersion", history.versions.at(0).questVersion);
+    put(out.get(), "versions", history.versions);
+    return finish(out);
+}
+
+Response serialize(const QuestXAdminSnapshot& snapshot)
+{
+    Json out(json_object_new_object(), json_object_put);
+    put(out.get(), "quest", snapshot);
+    return finish(out);
+}
 
 Response serialize(const QuestXAdminQuest& quest)
 {

@@ -33,6 +33,22 @@ int main()
                        "page=-1", "pageSize=0", "enabled=1", "page=1&page=2", "unknown=a"}) {
         check(std::get<Response>(route(std::string("/api/QuestXAdmin/GetQuests?") + param, true)).status == 400);
     }
+    const std::string versionPath = "/api/QuestXAdmin/GetVersion?questId=Old%20Quest";
+    auto version = std::get<GetVersion>(std::get<Query>(route(versionPath + "&version=2", true)));
+    check(version.questId == "Old Quest" && version.version == 2);
+    for (auto suffix : {"", "&version=", "&version=0", "&version=-1", "&version=1.5",
+                        "&version=2147483648", "&version=1&version=2", "&version=1&other=1"}) {
+        check(std::get<Response>(route(versionPath + suffix, true)).status == 400);
+    }
+    check(std::get<Response>(route("/api/QuestXAdmin/GetVersions?questId=A&version=1", true)).status == 400);
+    check(std::get<Response>(route(versionPath, false)).status == 405);
+    QuestXAdminSnapshot snapshot;
+    auto historical = serialize(snapshot).body;
+    check(historical.find(R"("publishedBy":null)") != std::string::npos);
+    check(historical.find(R"("changeComment":null)") != std::string::npos);
+    for (auto field : {"isEnabled", "createdBy", "modifiedBy", "modifiedAt"}) {
+        check(historical.find(field) == std::string::npos);
+    }
     QuestXAdminQuest quest;
     quest.definition.requirements.push_back({1, "QuestCompleted", "Prior", 1, true, ""});
     auto json = serialize(quest).body;

@@ -181,6 +181,65 @@ def check(port, sql):
     assert post('ValidateQuest', dict(quest=large, expectedVersion=3))['valid']
     assert load() == latest
 
+    def history():
+        return request('GetVersions?questId=TestWrite')
+
+    def snapshot(version, quest_id='TestWrite'):
+        return request(f'GetVersion?questId={quest_id}&version={version}')['quest']
+
+    for endpoint in ['GetVersion', 'GetVersions']:
+        request(endpoint, 400)
+        request(endpoint, 405, '{}')
+    request('GetVersion?questId=TestWrite', 400)
+    request('GetVersion?questId=TestWrite&version=0', 400)
+    assert request('GetVersions?questId=unknown', 404)['errorCode'] == 'QUEST_NOT_FOUND'
+    for key in ['unknown', 'TestWrite']:
+        missing = request(f'GetVersion?questId={key}&version=99', 404)
+        assert missing['errorCode'] == 'QUEST_VERSION_NOT_FOUND'
+
+    versions = history()
+    assert versions['currentVersion'] == 3 and versions['questId'] == 'TestWrite'
+    fields = ['questVersion', 'publishedBy', 'publishedAt', 'changeComment']
+    assert versions['versions'] == [{key: value[key] for key in fields}
+                                    for value in (latest, current, first)]
+    post('SetEnabled', dict(questId='TestWrite', isEnabled=True))
+    post('SetEnabled', dict(questId='TestWrite', isEnabled=False))
+    assert history() == versions
+    operational = {'createdBy', 'modifiedBy', 'modifiedAt', 'isEnabled'}
+    original_snapshot = snapshot(1)
+    assert original_snapshot == {k: v for k, v in first.items() if k not in operational}
+    dependent = snapshot(1, 'Cycle')
+    assert dependent['questReqId'] == 'TestWrite'
+    assert dependent['requirements'] == first['requirements']
+
+    # Deliberately change every child result set to catch accidental current-version reads.
+    revised = deepcopy(latest)
+    revised['steps'][0]['neededItems'] = 7
+    revised['requirements'] = []
+    revised['rewards'] = dict(guaranteed=[], selectable=[], factionRewards=[])
+    post('SaveQuest', dict(quest=revised, expectedVersion=3))
+    assert snapshot(4)['rewards'] == revised['rewards']
+    assert snapshot(1) == original_snapshot
+    restored = post('SaveQuest', dict(quest=original_snapshot, expectedVersion=4,
+                                      changeComment='Restore version 1'))
+    assert restored['questVersion'] == 5
+    assert [v['questVersion'] for v in history()['versions']] == [5, 4, 3, 2, 1]
+    assert snapshot(1) == original_snapshot and snapshot(4)['steps'] == revised['steps']
+    restored_snapshot = snapshot(5)
+    for key in original_snapshot.keys() - set(fields):
+        assert restored_snapshot[key] == original_snapshot[key], key
+    assert not load()['isEnabled']
+    assert snapshot(1, 'Legacy3B')['steps'][0]['neededItems'] == 2
+    assert snapshot(2, 'Legacy3B')['steps'][0]['neededItems'] == 8
+    assert sql(progress) == '1'
+
+    # The legacy publisher leaves attribution and comments unset.
+    sql("CALL sp_QuestPublishVersion('Second',NULL)")
+    imported = request('GetVersions?questId=Second')['versions'][0]
+    assert imported['publishedBy'] is None and imported['changeComment'] is None
+    assert snapshot(imported['questVersion'], 'Second')['publishedBy'] is None
+    assert request('/ready') == {'status': 'ok'}
+
 
 def run(sock):
     # CREATE DATABASE deliberately fails if this schema already exists.

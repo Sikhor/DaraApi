@@ -70,7 +70,9 @@ bool positive(const std::string& text, int& number)
 Route route(std::string_view target, bool get)
 {
     auto path = target.substr(0, target.find('?'));
-    if (path != "/api/QuestXAdmin/GetQuest" && path != "/api/QuestXAdmin/GetQuests" &&
+    const bool version = path == "/api/QuestXAdmin/GetVersion";
+    const bool history = path == "/api/QuestXAdmin/GetVersions";
+    if (!version && !history && path != "/api/QuestXAdmin/GetQuest" && path != "/api/QuestXAdmin/GetQuests" &&
         path != "/api/QuestXAdmin/GetReferenceData") return std::monostate{};
     if (!get) return error(405, "METHOD_NOT_ALLOWED", "Use GET for this endpoint.");
 
@@ -81,11 +83,20 @@ Route route(std::string_view target, bool get)
         if (!params.empty()) return invalid();
         return Query{GetReferenceData{}};
     }
-    if (path == "/api/QuestXAdmin/GetQuest") {
+    if (version || history || path == "/api/QuestXAdmin/GetQuest") {
         auto id = params.find("questId");
         if (id == params.end() || id->second.find_first_not_of(" \t\r\n") == std::string::npos)
             return error(400, "QUEST_ID_REQUIRED", "A quest ID is required.");
+        if (version) {
+            auto number = params.find("version");
+            int requested;
+            if (number == params.end() || !positive(number->second, requested))
+                return error(400, "INVALID_QUEST_VERSION", "Provide a positive 32-bit version number.");
+            if (params.size() != 2) return invalid();
+            return Query{GetVersion{id->second, requested}};
+        }
         if (params.size() != 1) return invalid();
+        if (history) return Query{GetVersions{id->second}};
         return Query{GetQuest{id->second}};
     }
 
