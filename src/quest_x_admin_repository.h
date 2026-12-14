@@ -6,4 +6,7 @@ namespace quest_x {
 QuestXAdminListResponse read(sql::Statement&, const QuestXAdminListRequest&);
 QuestXAdminQuest read(sql::Statement&, const GetQuest&);
 QuestXAdminReferenceData read(sql::Statement&, const GetReferenceData&);
+std::optional<std::string> validate(sql::Statement&, const ValidateQuest&);
+SaveResult save(sql::Statement&, const SaveQuest&, const std::string& actor);
+QuestXAdminQuest setEnabled(sql::Statement&, const SetEnabled&, const std::string& actor);
 }

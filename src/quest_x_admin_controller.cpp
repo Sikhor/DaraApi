@@ -1,4 +1,7 @@
 #include "quest_x_admin_controller.h"
+#include <json-c/json.h>
+#include <memory>
+#include <cstring>
 #include "quest_x_json.h"
 #include <boost/locale/utf.hpp>
 #include <charconv>
@@ -99,5 +102,81 @@ Route route(std::string_view target, bool get)
         } else return invalid();
     }
     return Query{list};
+}
+
+bool writePath(std::string_view path)
+{
+    return path == "/api/QuestXAdmin/SaveQuest" || path == "/api/QuestXAdmin/ValidateQuest" ||
+           path == "/api/QuestXAdmin/SetEnabled";
+}
+
+namespace {
+bool textField(json_object* value, unsigned limit)
+{
+    return json_object_is_type(value, json_type_string) &&
+           std::strlen(json_object_get_string(value)) == size_t(json_object_get_string_len(value)) &&
+           validText(json_object_get_string(value), limit);
+}
+
+void factionWarnings(json_object* array, const char* path, std::vector<std::string>& warnings)
+{
+    if (!json_object_is_type(array, json_type_array)) return;
+    for (size_t i = 0; i < json_object_array_length(array); ++i) {
+        auto* entry = json_object_array_get_idx(array, i);
+        if (json_object_object_get(entry, "factionId"))
+            warnings.push_back(std::string(path) + "[" + std::to_string(i) + "]");
+    }
+}
+} // namespace
+
+Route parseWrite(std::string_view path, const std::string& body)
+{
+    std::unique_ptr<json_tokener, decltype(&json_tokener_free)> parser(json_tokener_new(), json_tokener_free);
+    if (!parser) throw std::bad_alloc();
+    json_tokener_set_flags(parser.get(), JSON_TOKENER_STRICT | JSON_TOKENER_VALIDATE_UTF8);
+    std::unique_ptr<json_object, decltype(&json_object_put)> root(
+        json_tokener_parse_ex(parser.get(), body.data(), body.size()), json_object_put);
+    if (json_tokener_get_error(parser.get()) != json_tokener_success ||
+        json_tokener_get_parse_end(parser.get()) != body.size() ||
+        !json_object_is_type(root.get(), json_type_object))
+        return error(400, "INVALID_REQUEST", "Expected a JSON object.");
+
+    if (path == "/api/QuestXAdmin/SetEnabled") {
+        auto* id = json_object_object_get(root.get(), "questId");
+        auto* flag = json_object_object_get(root.get(), "isEnabled");
+        if (!textField(id, 255) || !*json_object_get_string(id) ||
+            !json_object_is_type(flag, json_type_boolean))
+            return error(400, "INVALID_REQUEST", "Provide a questId and a boolean isEnabled.");
+        return Query{SetEnabled{json_object_get_string(id), json_object_get_boolean(flag) != 0}};
+    }
+
+    auto* quest = json_object_object_get(root.get(), "quest");
+    if (!json_object_is_type(quest, json_type_object))
+        return error(400, "INVALID_REQUEST", "Provide a quest object.");
+    for (auto key : {"questVersion", "createdBy", "modifiedBy", "modifiedAt", "publishedBy",
+                     "publishedAt", "changeComment", "moderator"})
+        json_object_object_del(quest, key);
+
+    QuestPayload payload;
+    payload.json = json_object_to_json_string_ext(quest, JSON_C_TO_STRING_PLAIN);
+    auto* id = json_object_object_get(quest, "questId");
+    if (textField(id, 255)) payload.questId = json_object_get_string(id);
+    if (path == "/api/QuestXAdmin/ValidateQuest") {
+        factionWarnings(json_object_object_get(quest, "requirements"), "requirements", payload.factionWarnings);
+        auto* rewards = json_object_object_get(quest, "rewards");
+        factionWarnings(json_object_object_get(rewards, "factionRewards"), "rewards.factionRewards",
+                        payload.factionWarnings);
+        return Query{ValidateQuest{std::move(payload)}};
+    }
+    auto* version = json_object_object_get(root.get(), "expectedVersion");
+    if (!json_object_is_type(version, json_type_int) || json_object_get_int64(version) < 0 ||
+        json_object_get_uint64(version) > UINT32_MAX)
+        return error(400, "EXPECTED_VERSION_REQUIRED", "Provide an unsigned 32-bit expectedVersion.");
+    auto* comment = json_object_object_get(root.get(), "changeComment");
+    if (comment && !textField(comment, 2048))
+        return error(400, "INVALID_CHANGE_COMMENT", "Use a change comment of at most 2048 characters.");
+    SaveQuest save{std::move(payload), static_cast<std::uint32_t>(json_object_get_uint64(version)), {}};
+    if (comment) save.changeComment = json_object_get_string(comment);
+    return Query{std::move(save)};
 }
 } // namespace quest_x

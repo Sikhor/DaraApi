@@ -192,10 +192,21 @@ public:
 
     bool admin(const quest_x::Query& query, quest_x::Response& response) const
     {
-        return run_statement("QuestXAdmin", [&](sql::Statement& statement) {
-            response = quest_x::execute(statement, query);
+        try {
+            return run_statement("QuestXAdmin", [&](sql::Statement& statement) {
+                response = quest_x::execute(statement, query, actor_);
+                return true;
+            }, &response);
+        } catch (const quest_x::VersionConflict&) {
+            // The failed CALL discarded its connection. Read current metadata without retrying the save.
+            const auto& save = std::get<quest_x::SaveQuest>(query);
+            response = quest_x::conflictResponse(save.expectedVersion, nullptr);
+            run_statement("QuestXAdmin conflict", [&](sql::Statement& statement) {
+                response = quest_x::readConflict(statement, save);
+                return true;
+            });
             return true;
-        }, &response);
+        }
     }
 
     bool latest_loot(std::string& body) const
@@ -306,6 +317,7 @@ private:
         }
     }
 
+    const std::string actor_ = environment("DARA_QUEST_ADMIN_ACTOR", "DaraApi");
     const sql::ConnectOptionsMap options_;
     sql::mysql::MySQL_Driver& driver_;
 };
@@ -421,7 +433,7 @@ public:
         : stream_(std::move(socket)), database_(database)
     {
         parser_.header_limit(8192);
-        parser_.body_limit(16384);
+        parser_.body_limit(1024 * 1024);
     }
 
     void run()
@@ -431,6 +443,8 @@ public:
             [self = shared_from_this()](beast::error_code error, std::size_t) {
                 if (!error) {
                     self->respond();
+                } else if (error == http::error::body_limit && self->admin_write_path()) {
+                    self->admin_too_large();
                 } else if (error == http::error::body_limit &&
                            request_path(self->parser_.get()) == "/QuestGetOpen") {
                     self->write_quest(http::status::payload_too_large, R"({"error":"payload_too_large"})");
@@ -444,26 +458,39 @@ private:
     void respond()
     {
         const auto& request = parser_.get();
-        auto target = request.target();
-        auto admin = quest_x::route({target.data(), target.size()}, request.method() == http::verb::get);
-        if (auto* response = std::get_if<quest_x::Response>(&admin)) {
-            write_admin(*response);
-            return;
-        }
-        if (auto* query = std::get_if<quest_x::Query>(&admin)) {
-            if (!database_.submit<quest_x::Response>(
-                    [query = std::move(*query)](const Database& database, quest_x::Response& result) {
-                        return database.admin(query, result);
-                    },
-                    [self = shared_from_this()](bool, quest_x::Response result) {
-                        if (!result.status) result = quest_x::internalError();
-                        self->write_admin(result);
-                    })) {
-                write_admin(quest_x::error(503, "DATABASE_BUSY", "Database busy."));
+        if (admin_write_path()) {
+            if (request.method() != http::verb::post) {
+                write_admin(quest_x::error(405, "METHOD_NOT_ALLOWED", "Use POST for this endpoint."));
+            } else if (!beast::iequals(request[http::field::content_type].substr(
+                           0, request[http::field::content_type].find(';')), "application/json")) {
+                write_admin(quest_x::error(415, "UNSUPPORTED_MEDIA_TYPE", "Use application/json."));
+            } else if (request.target().find('?') != beast::string_view::npos) {
+                write_admin(quest_x::error(400, "INVALID_QUERY_PARAMETERS", "Use the JSON request body."));
+            } else if (parser_.is_done()) {
+                parse_admin_body();
+            } else {
+                stream_.expires_after(std::chrono::seconds(5));
+                http::async_read(stream_, buffer_, parser_,
+                    [self = shared_from_this()](beast::error_code error, std::size_t) {
+                        if (!error) self->parse_admin_body();
+                        else if (error == http::error::body_limit) self->admin_too_large();
+                        else self->write_admin(quest_x::error(400, "INVALID_REQUEST", "Invalid request body."));
+                    });
             }
             return;
         }
+        auto target = request.target();
+        auto admin = quest_x::route({target.data(), target.size()}, request.method() == http::verb::get);
+        if (!std::holds_alternative<std::monostate>(admin)) {
+            submit_admin(std::move(admin));
+            return;
+        }
         if (request_path(request) == "/QuestGetOpen") {
+            if (parser_.content_length().value_or(0) > 16384) {
+                write_quest(http::status::payload_too_large, R"({"error":"payload_too_large"})");
+                return;
+            }
+            parser_.body_limit(16384);
             if (request.method() != http::verb::post) {
                 write_quest(http::status::method_not_allowed, R"({"error":"method_not_allowed"})", "POST");
                 return;
@@ -482,6 +509,45 @@ private:
             return;
         }
         write_response(Readiness::available);
+    }
+
+    bool admin_write_path() const
+    {
+        const auto path = request_path(parser_.get());
+        return quest_x::writePath({path.data(), path.size()});
+    }
+
+    void admin_too_large()
+    {
+        write_admin(quest_x::error(413, "PAYLOAD_TOO_LARGE", "The request exceeds 1 MiB."));
+    }
+
+    void parse_admin_body()
+    {
+        const auto& request = parser_.get();
+        auto path = request_path(request);
+        submit_admin(quest_x::parseWrite({path.data(), path.size()}, request.body()));
+    }
+
+    void submit_admin(quest_x::Route admin)
+    {
+        if (auto* response = std::get_if<quest_x::Response>(&admin)) {
+            write_admin(*response);
+            return;
+        }
+        if (auto* query = std::get_if<quest_x::Query>(&admin)) {
+            if (!database_.submit<quest_x::Response>(
+                    [query = std::move(*query)](const Database& database, quest_x::Response& result) {
+                        return database.admin(query, result);
+                    },
+                    [self = shared_from_this()](bool, quest_x::Response result) {
+                        if (!result.status) result = quest_x::internalError();
+                        self->write_admin(result);
+                    })) {
+                write_admin(quest_x::error(503, "DATABASE_BUSY", "Database busy."));
+            }
+            return;
+        }
     }
 
     void read_quest_body()
@@ -531,7 +597,7 @@ private:
     {
         const auto& request = parser_.get();
         auto response = json_response(request, request_path(request), static_cast<http::status>(result.status),
-                                      result.body, result.status == 405 ? "GET" : nullptr);
+                                      result.body, result.status == 405 ? (admin_write_path() ? "POST" : "GET") : nullptr);
         response.set(http::field::cache_control, "no-store");
         write(std::move(response));
     }

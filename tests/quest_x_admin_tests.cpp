@@ -12,7 +12,19 @@ void check(bool condition)
 int main()
 {
     check(std::holds_alternative<std::monostate>(route("/QuestGetOpen", false)));
-    check(std::holds_alternative<std::monostate>(route("/api/QuestXAdmin/SaveQuest", false)));
+    const auto savePath = "/api/QuestXAdmin/SaveQuest";
+    check(writePath(savePath));
+    check(!writePath("/api/QuestXAdmin/GetVersion"));
+    for (auto version : {"null", "true", "-1", "4294967296", "1.5", R"("2")"}) {
+        const auto body = std::string(R"({"quest":{},"expectedVersion":)") + version + "}";
+        check(std::get<Response>(parseWrite(savePath, body)).status == 400);
+    }
+    const auto save = std::get<SaveQuest>(std::get<Query>(parseWrite(savePath,
+        R"({"quest":{"questId":"Q","modifiedBy":"Fake","questVersion":1,"changeComment":"Fake"},"expectedVersion":0})")));
+    check(save.quest.json == R"({"questId":"Q"})" && !save.changeComment);
+    check(std::get<Response>(parseWrite(savePath, "{} garbage")).status == 400);
+    check(std::get<Response>(parseWrite("/api/QuestXAdmin/SetEnabled",
+        R"({"questId":"Q","isEnabled":"false"})")).status == 400);
     auto list = std::get<QuestXAdminListRequest>(std::get<Query>(
         route("/api/QuestXAdmin/GetQuests?search=A%2BB+C&enabled=false&pageSize=200", true)));
     check(list.search == "A+B C" && list.enabled == false && list.pageSize == 200);

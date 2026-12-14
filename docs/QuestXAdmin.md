@@ -1,8 +1,10 @@
-# QuestXAdmin read API
+# QuestXAdmin API
 
-All three endpoints accept GET requests with UTF-8 URL-encoded query parameters and no body.
+The three read endpoints accept GET requests with UTF-8 URL-encoded query parameters and no body.
 Access is controlled by the deployment network. Anyone who can reach the API can read
-disabled quests and staff metadata. Responses use JSON and `Cache-Control: no-store`.
+disabled quests and staff metadata, publish new versions and toggle availability.
+There is no application authentication. Audit records use the server setting
+`DARA_QUEST_ADMIN_ACTOR` (default `DaraApi`). It identifies the service only. Responses use JSON and `Cache-Control: no-store`.
 
 ## GET /api/QuestXAdmin/GetQuests
 
@@ -278,6 +280,69 @@ such as actions, classes, zones and reward IDs have no authoritative list here.
 }
 ```
 
+## Write requests
+
+Send POST with `Content-Type: application/json`, no query string, and at most
+1 MiB of UTF-8 JSON. For validation and saving, use the complete `quest` from
+GetQuest. Include all nested settings and all collections, even empty ones.
+This example builds the request from an existing quest and validates it locally
+against the running API. Replace the ID with one in your database.
+
+```bash
+base=http://127.0.0.1:8080/api/QuestXAdmin
+curl -fsSG "$base/GetQuest" --data-urlencode 'questId=__TEST_J' |
+  jq -e 'select(.success) | {expectedVersion:.quest.questVersion,changeComment:"Review",quest:.quest}' > quest-request.json
+curl -sS -H 'Content-Type: application/json' --data-binary @quest-request.json "$base/ValidateQuest"
+```
+
+## POST /api/QuestXAdmin/ValidateQuest
+
+Only `quest` is required. Validation rolls back changes and checks no expected
+version. It may advance database counters. A completed check returns HTTP 200
+even for invalid configurations. The first database issue appears in `errors`.
+Warnings identify faction configuration that lacks runtime support.
+
+```json
+{"success":true,"valid":false,"errors":[{"code":"INVALID_QUEST_SETTINGS","message":"Check objectives, reset settings and prerequisites."}],"warnings":[{"code":"FACTION_RUNTIME_UNAVAILABLE","field":"requirements[0]","message":"Faction reputation is currently configuration only."}]}
+```
+
+## POST /api/QuestXAdmin/SaveQuest
+
+Use the same envelope as validation. Supply `expectedVersion` as an unsigned
+32-bit integer. Use 0 for creation (HTTP 201) or the loaded version for updates
+(HTTP 200). Optional outer `changeComment` accepts null or up to 2048 characters.
+Client identity, nested publication comments and audit fields are ignored.
+Each successful save replaces the full definition and publishes once. Keep
+the exact ID spelling. Existing quests retain their enabled state. New quests
+default to enabled. Active attempts remain on the accepted version.
+
+```json
+{"success":true,"questId":"__TEST_J","questVersion":2,"created":false,"modifiedBy":"DaraApi","modifiedAt":"2026-12-14T12:30:00Z"}
+```
+
+On HTTP 409, reload and reconcile edits before resubmitting. The current version
+and modifier come from a separate read and may be absent if that read fails.
+After an ambiguous connection failure, check the current state before retrying.
+
+```json
+{"success":false,"errorCode":"QUEST_VERSION_CONFLICT","message":"The quest has changed. Reload before saving.","expectedVersion":1,"currentVersion":2,"modifiedBy":"DaraApi"}
+```
+
+## POST /api/QuestXAdmin/SetEnabled
+
+Send a quest ID and a JSON boolean. Repeating the setting is safe. Disabling
+blocks new offers and leaves active attempts and publication history intact.
+
+```json
+{"questId":"__TEST_J","isEnabled":false}
+```
+
+HTTP 200 reports the current state from a read after the change.
+
+```json
+{"success":true,"questId":"__TEST_J","isEnabled":false,"questVersion":2}
+```
+
 ## Errors
 
 Use `errorCode` for localization. For example, an unknown quest returns HTTP 404.
@@ -288,8 +353,12 @@ Use `errorCode` for localization. For example, an unknown quest returns HTTP 404
 
 | Status | Codes |
 |---|---|
-| 400 | INVALID_QUERY_PARAMETERS (including duplicate or unknown keys), INVALID_LIST_PARAMETERS, QUEST_ID_REQUIRED |
+| 400 | INVALID_QUERY_PARAMETERS (including duplicate or unknown keys), INVALID_LIST_PARAMETERS, QUEST_ID_REQUIRED, INVALID_REQUEST, EXPECTED_VERSION_REQUIRED, INVALID_CHANGE_COMMENT |
 | 404 | QUEST_NOT_FOUND |
-| 405 | METHOD_NOT_ALLOWED (Allow header specifies GET) |
+| 405 | METHOD_NOT_ALLOWED (Allow header specifies GET or POST) |
+| 409 | QUEST_ALREADY_EXISTS, QUEST_ID_RESERVED, QUEST_ID_MISMATCH, QUEST_VERSION_CONFLICT |
+| 413 | PAYLOAD_TOO_LARGE |
+| 415 | UNSUPPORTED_MEDIA_TYPE |
+| 422 | INVALID_QUEST_CONFIGURATION, INVALID_QUEST_DEFINITION, INVALID_QUEST_STEP, INVALID_QUEST_SETTINGS, INVALID_FIELD_VALUE, DUPLICATE_QUEST_ENTRY, CIRCULAR_QUEST_REQUIREMENT, UNKNOWN_OR_INACTIVE_FACTION, INVALID_FACTION_REWARD, INVALID_REWARD_LIST, INVALID_REQUIREMENT |
 | 500 | INTERNAL_ERROR |
 | 503 | DATABASE_BUSY, DATABASE_UNAVAILABLE |

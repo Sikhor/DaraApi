@@ -66,7 +66,27 @@ struct QuestXAdminListResponse {
 
 struct GetQuest { std::string questId; };
 struct GetReferenceData {};
-using Query = std::variant<QuestXAdminListRequest, GetQuest, GetReferenceData>;
+struct QuestPayload {
+    std::string json;
+    std::string questId;
+    std::vector<std::string> factionWarnings;
+};
+struct ValidateQuest { QuestPayload quest; };
+struct SaveQuest {
+    QuestPayload quest;
+    std::uint32_t expectedVersion;
+    std::optional<std::string> changeComment;
+};
+struct SetEnabled { std::string questId; bool enabled; };
+struct SaveResult {
+    std::string questId;
+    std::uint32_t version;
+    bool created;
+    std::string modifiedBy, modifiedAt;
+};
+struct Issue { const char* code; const char* message; };
+using Query = std::variant<QuestXAdminListRequest, GetQuest, GetReferenceData,
+                           ValidateQuest, SaveQuest, SetEnabled>;
 
 struct Response {
     unsigned status;

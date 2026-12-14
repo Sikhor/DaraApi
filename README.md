@@ -76,13 +76,18 @@ curl -i http://127.0.0.1:8080/QuestGetOpen \
   -H 'Content-Type: application/json' --data '{"charName":"ExampleCharacter"}'
 ```
 
-## QuestXAdmin read API
+## QuestXAdmin API
 
-The [QuestXAdmin contract](docs/QuestXAdmin.md) covers three GET endpoints under
-`/api/QuestXAdmin/` named `GetQuests`, `GetQuest` and `GetReferenceData`.
+The [QuestXAdmin contract](docs/QuestXAdmin.md) covers GET `GetQuests`, `GetQuest` and
+`GetReferenceData` and POST `ValidateQuest`, `SaveQuest` and `SetEnabled` under
+`/api/QuestXAdmin/`.
 They have no application authentication. Restrict access to trusted administration
-clients at the network boundary. The MySQL account needs EXECUTE on
-`sp_QuestAdminList`, `sp_QuestAdminGet` and `sp_FactionGetAll`, plus SELECT on
+clients at the network boundary. Anyone with access can publish quests or change
+their availability. Set `DARA_QUEST_ADMIN_ACTOR` to a nonblank service label of up
+to 255 characters (default `DaraApi`) for audit records. All writers share this label.
+The MySQL account needs EXECUTE on
+`sp_QuestAdminList`, `sp_QuestAdminGet` `sp_FactionGetAll`, `sp_QuestAdminValidate`,
+`sp_QuestAdminSave` and `sp_QuestAdminSetEnabled`, plus SELECT on
 `Timeline`. The legacy quest endpoint keeps its existing permissions.
 
 Run unit tests after `make build` with `ctest --test-dir build --output-on-failure`.

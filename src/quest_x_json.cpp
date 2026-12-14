@@ -268,7 +268,7 @@ void append(json_object* out, const QuestXAdminReferenceData& value)
 
 Response finish(Json& out, unsigned status = 200)
 {
-    put(out.get(), "success", status == 200);
+    put(out.get(), "success", status >= 200 && status < 300);
     return {status, json_object_to_json_string_ext(out.get(), JSON_C_TO_STRING_PLAIN)};
 }
 } // namespace
@@ -302,5 +302,62 @@ Response error(unsigned status, const char* code, const char* message)
     put(out.get(), "errorCode", std::string(code));
     put(out.get(), "message", std::string(message));
     return finish(out, status);
+}
+
+Response serialize(const SaveResult& result)
+{
+    Json out(json_object_new_object(), json_object_put);
+    put(out.get(), "questId", result.questId);
+    put(out.get(), "questVersion", result.version);
+    put(out.get(), "created", result.created);
+    put(out.get(), "modifiedBy", result.modifiedBy);
+    put(out.get(), "modifiedAt", result.modifiedAt);
+    return finish(out, result.created ? 201 : 200);
+}
+
+Response enabledResponse(const QuestXAdminQuest& quest)
+{
+    Json out(json_object_new_object(), json_object_put);
+    put(out.get(), "questId", quest.definition.questId);
+    put(out.get(), "questVersion", quest.questVersion);
+    put(out.get(), "isEnabled", quest.metadata.isEnabled);
+    return finish(out);
+}
+
+Response validationResponse(const std::optional<Issue>& issue, const std::vector<std::string>& warnings)
+{
+    Json out(json_object_new_object(), json_object_put);
+    put(out.get(), "valid", !issue);
+    auto* errors = json_object_new_array();
+    auto* notes = json_object_new_array();
+    json_object_object_add(out.get(), "errors", errors);
+    json_object_object_add(out.get(), "warnings", notes);
+    if (issue) {
+        auto* entry = json_object_new_object();
+        json_object_array_add(errors, entry);
+        put(entry, "code", std::string(issue->code));
+        put(entry, "message", std::string(issue->message));
+    }
+    for (const auto& field : warnings) {
+        auto* entry = json_object_new_object();
+        json_object_array_add(notes, entry);
+        put(entry, "code", std::string("FACTION_RUNTIME_UNAVAILABLE"));
+        put(entry, "field", field);
+        put(entry, "message", std::string("Faction reputation is currently configuration only."));
+    }
+    return finish(out);
+}
+
+Response conflictResponse(std::uint32_t expected, const QuestXAdminQuest* current)
+{
+    Json out(json_object_new_object(), json_object_put);
+    put(out.get(), "errorCode", std::string("QUEST_VERSION_CONFLICT"));
+    put(out.get(), "message", std::string("The quest has changed. Reload before saving."));
+    put(out.get(), "expectedVersion", expected);
+    if (current) {
+        put(out.get(), "currentVersion", current->questVersion);
+        put(out.get(), "modifiedBy", current->metadata.modifiedBy);
+    }
+    return finish(out, 409);
 }
 } // namespace quest_x

@@ -6,17 +6,96 @@
 #include <string_view>
 
 namespace quest_x {
-Response execute(sql::Statement& statement, const Query& query)
+namespace {
+std::optional<Issue> validationIssue(std::string_view message)
+{
+    static constexpr Issue issues[] = {
+        {"INVALID_QUEST_CONFIGURATION", "Check the complete quest configuration and required collections."},
+        {"INVALID_QUEST_DEFINITION", "Check the quest ID, name, status, repeat type and prerequisites."},
+        {"INVALID_QUEST_STEP", "Each step needs a positive ID and a name."},
+        {"INVALID_FIELD_VALUE", "A field has an invalid value."},
+        {"DUPLICATE_QUEST_ENTRY", "Check for duplicate steps, rewards or reward orders."},
+        {"CIRCULAR_QUEST_REQUIREMENT", "The quest prerequisites contain a cycle."},
+        {"UNKNOWN_OR_INACTIVE_FACTION", "A referenced faction is unknown or inactive."},
+        {"QUEST_ID_MISMATCH", "Preserve the exact spelling of the existing quest ID."},
+        {"QUEST_ID_RESERVED", "This quest ID is reserved by a historical version."},
+        {"QUEST_ALREADY_EXISTS", "This quest ID already exists."}
+    };
+    for (const auto& issue : issues) {
+        if (message == issue.code) return issue;
+    }
+    if (message == "Invalid objectives, reset policy or prerequisite")
+        return Issue{"INVALID_QUEST_SETTINGS", "Check objectives, reset settings and prerequisites."};
+    if (message == "Unknown or inactive faction, or invalid reputation change")
+        return Issue{"INVALID_FACTION_REWARD", "Check the faction and its reputation change."};
+    if (message == "Invalid reward list" || message == "Reward ID must not be blank")
+        return Issue{"INVALID_REWARD_LIST", "Check reward IDs, ordering and values."};
+    if (message == "Expected JSON requirement array" ||
+        message == "Positive group and explicit faction threshold required")
+        return Issue{"INVALID_REQUIREMENT", "Check requirement groups and faction thresholds."};
+    return std::nullopt;
+}
+
+template<class T>
+Response dispatch(sql::Statement& statement, const T& request, const std::string&)
+{
+    return serialize(read(statement, request));
+}
+
+Response dispatch(sql::Statement& statement, const ValidateQuest& request, const std::string&)
+{
+    auto problem = validate(statement, request);
+    std::optional<Issue> issue;
+    if (problem) {
+        issue = validationIssue(*problem).value_or(Issue{"INVALID_QUEST_CONFIGURATION",
+                                                        "The quest configuration is invalid."});
+    }
+    return validationResponse(issue, request.quest.factionWarnings);
+}
+
+Response dispatch(sql::Statement& statement, const SaveQuest& request, const std::string& actor)
+{
+    try {
+        return serialize(save(statement, request, actor));
+    } catch (const sql::SQLException& e) {
+        if (e.getSQLState() == "45000" && std::string_view(e.what()) == "QUEST_VERSION_CONFLICT")
+            throw VersionConflict{};
+        throw;
+    }
+}
+
+Response dispatch(sql::Statement& statement, const SetEnabled& request, const std::string& actor)
+{
+    return enabledResponse(setEnabled(statement, request, actor));
+}
+template<class Operation>
+Response inUtc(sql::Statement& statement, Operation operation)
 {
     // A worker also serves legacy requests. On failure Database discards the connection.
     statement.executeUpdate("SET @qx_tz=@@session.time_zone");
     statement.executeUpdate("SET SESSION time_zone='+00:00'");
-    auto response = std::visit([&](const auto& request) {
-        return serialize(read(statement, request));
-    }, query);
+    auto response = operation();
     statement.executeUpdate("SET SESSION time_zone=@qx_tz");
     statement.executeUpdate("SET @qx_tz=NULL");
     return response;
+}
+} // namespace
+
+Response execute(sql::Statement& statement, const Query& query, const std::string& actor)
+{
+    return inUtc(statement, [&] {
+        return std::visit([&](const auto& request) {
+            return dispatch(statement, request, actor);
+        }, query);
+    });
+}
+
+Response readConflict(sql::Statement& statement, const SaveQuest& save)
+{
+    return inUtc(statement, [&] {
+        auto current = read(statement, GetQuest{save.quest.questId});
+        return conflictResponse(save.expectedVersion, &current);
+    });
 }
 
 Response internalError()
@@ -28,6 +107,13 @@ Response databaseError(const sql::SQLException& e)
 {
     if (e.getSQLState() == "45000") {
         const std::string_view message = e.what();
+        if (message == "EXPECTED_VERSION_REQUIRED")
+            return error(400, "EXPECTED_VERSION_REQUIRED", "Provide expectedVersion.");
+        if (auto issue = validationIssue(message)) {
+            const bool conflict = message == "QUEST_ALREADY_EXISTS" || message == "QUEST_ID_MISMATCH" ||
+                                  message == "QUEST_ID_RESERVED";
+            return error(conflict ? 409 : 422, issue->code, issue->message);
+        }
         if (message == "QUEST_NOT_FOUND")
             return error(404, "QUEST_NOT_FOUND", "The requested quest does not exist.");
         if (message == "INVALID_LIST_PARAMETERS")

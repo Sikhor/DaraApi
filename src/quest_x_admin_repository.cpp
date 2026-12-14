@@ -1,4 +1,5 @@
 #include "quest_x_admin_repository.h"
+#include <array>
 #include <functional>
 #include <cppconn/connection.h>
 #include <cppconn/datatype.h>
@@ -255,7 +256,7 @@ template<class... Readers>
 void results(sql::Statement& statement, const char* command, Readers... readers)
 {
     using Reader = std::function<void(sql::ResultSet&)>;
-    const Reader handlers[] = {readers...};
+    const std::array<Reader, sizeof...(readers)> handlers{readers...};
     std::size_t index = 0;
     bool rows = statement.execute(command);
     while (rows || statement.getUpdateCount() != static_cast<uint64_t>(-1)) {
@@ -349,5 +350,55 @@ QuestXAdminReferenceData read(sql::Statement& statement, const GetReferenceData&
     results(statement, "SELECT timelineid, Timeline FROM Timeline ORDER BY timelineid",
             collect(data.timelines, readAdminTimeline));
     return data;
+}
+
+std::optional<std::string> validate(sql::Statement& statement, const ValidateQuest& request)
+{
+    std::unique_ptr<sql::PreparedStatement> bind(
+        statement.getConnection()->prepareStatement("SET @qx_doc=?"));
+    bind->setString(1, request.quest.json);
+    bind->executeUpdate();
+    std::optional<std::string> issue;
+    results(statement, "CALL sp_QuestAdminValidate(@qx_doc)", [&](sql::ResultSet& row) {
+        requireRow(row);
+        if (!row.getBoolean("Valid")) issue = stringValue(row, "Issue");
+    });
+    statement.executeUpdate("SET @qx_doc=NULL");
+    return issue;
+}
+
+SaveResult save(sql::Statement& statement, const SaveQuest& request, const std::string& actor)
+{
+    std::unique_ptr<sql::PreparedStatement> bind(statement.getConnection()->prepareStatement(
+        "SET @qx_doc=?, @qx_expected=?, @qx_actor=?, @qx_comment=?"));
+    bind->setString(1, request.quest.json);
+    bind->setUInt(2, request.expectedVersion);
+    bind->setString(3, actor);
+    if (request.changeComment) bind->setString(4, *request.changeComment);
+    else bind->setNull(4, sql::DataType::VARCHAR);
+    bind->executeUpdate();
+
+    SaveResult result{};
+    results(statement, "CALL sp_QuestAdminSave(@qx_doc,@qx_expected,@qx_actor,@qx_comment)",
+            [&](sql::ResultSet& row) {
+                requireRow(row);
+                result = {stringValue(row, "QuestId"), row.getUInt("QuestVersion"), row.getBoolean("Created"),
+                          stringValue(row, "ModifiedBy"), timestamp(row, "ModifiedAt")};
+            });
+    statement.executeUpdate("SET @qx_doc=NULL,@qx_expected=NULL,@qx_actor=NULL,@qx_comment=NULL");
+    return result;
+}
+
+QuestXAdminQuest setEnabled(sql::Statement& statement, const SetEnabled& request, const std::string& actor)
+{
+    std::unique_ptr<sql::PreparedStatement> bind(statement.getConnection()->prepareStatement(
+        "SET @qx_id=?, @qx_enabled=?, @qx_actor=?"));
+    bind->setString(1, request.questId);
+    bind->setInt(2, request.enabled);
+    bind->setString(3, actor);
+    bind->executeUpdate();
+    results(statement, "CALL sp_QuestAdminSetEnabled(@qx_id,@qx_enabled,@qx_actor)");
+    statement.executeUpdate("SET @qx_id=NULL,@qx_enabled=NULL,@qx_actor=NULL");
+    return read(statement, GetQuest{request.questId});
 }
 } // namespace quest_x

@@ -1,5 +1,7 @@
 """Run against a fresh, private MySQL instance. Never reads the game's configuration."""
 import http.client
+from copy import deepcopy
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -26,17 +28,17 @@ def process(command, **kwargs):
         child.wait(timeout=30)
 
 
-def check(port):
-    def request(path, status=200, body=None):
+def check(port, sql):
+    def request(path, status=200, body=None, media='application/json'):
         conn = http.client.HTTPConnection('127.0.0.1', port, timeout=6)
         admin = not path.startswith('/')
-        conn.request('POST' if body else 'GET', PREFIX + path if admin else path, body)
+        conn.request('POST' if body else 'GET', PREFIX + path if admin else path, body, {'Content-Type': media})
         response = conn.getresponse()
         data = json.loads(response.read())
         assert response.status == status, (path, response.status, data)
         if admin:
             assert response.getheader('Cache-Control') == 'no-store'
-            assert data['success'] is (status == 200)
+            assert data['success'] is (200 <= status < 300)
         return data
 
     assert request('/health') == {'status': 'ok'}
@@ -82,6 +84,104 @@ def check(port):
         assert request('/QuestGetOpen', body='{"charName":"Nobody"}') == {'rows': []}
 
 
+    def post(path, payload, status=200):
+        return request(path, status, json.dumps(payload))
+
+    def load():
+        return request('GetQuest?questId=TestWrite')['quest']
+
+    request('SaveQuest', 405)
+    request('SaveQuest', 415, '{}', 'text/plain')
+    request('ValidateQuest', 400, '{')
+    request('SaveQuest', 413, 'x' * (1024 * 1024 + 1))
+    request('/QuestGetOpen', 413, 'x' * 16385)
+    post('SetEnabled', {'questId': 'missing', 'isEnabled': False}, 404)
+    post('SetEnabled', {'questId': 'Second', 'isEnabled': 1}, 400)
+    post('SaveQuest', {'quest': q}, 400)
+    draft = dict(q, questId='TestWrite', modifiedBy='Forged', createdBy='Forged')
+    del draft['isEnabled']
+    create = dict(quest=draft, expectedVersion=0, changeComment='Outer', moderator='Forged')
+    validation = post('ValidateQuest', create)
+    assert validation['valid'] and not validation['errors'] and len(validation['warnings']) == 2
+    request('GetQuest?questId=TestWrite', 404)
+    created = post('SaveQuest', create, 201)
+    assert created['created'] is True and created['modifiedBy'] == 'TestService'
+    assert created['questVersion'] == 1 and created['modifiedAt'].endswith('Z')
+    assert post('SaveQuest', create, 409)['errorCode'] == 'QUEST_ALREADY_EXISTS'
+    first = load()
+    assert first['isEnabled'] and first['createdBy'] == first['publishedBy'] == 'TestService'
+    assert first['changeComment'] == 'Outer'
+    # The legacy gameplay procedure only accepts simple objectives.
+    legacy = dict(draft, questId='Legacy3B', steps=draft['steps'][:1])
+    post('SaveQuest', dict(quest=legacy, expectedVersion=0), 201)
+    sql("CALL sp_QuestStart('Player3B','Legacy3B'); CALL sp_QuestUpdate('Player3B','Legacy3B',1,'Widget',1);")
+    progress = "SELECT COUNT(*) FROM QuestOpenSteps WHERE QuestId='Legacy3B' AND NeededItems=2 AND DoneItems=1"
+    assert sql(progress) == '1'
+    legacy['steps'] = [dict(legacy['steps'][0], neededItems=8)]
+    post('SaveQuest', dict(quest=legacy, expectedVersion=1))
+    post('SetEnabled', dict(questId='Legacy3B', isEnabled=False))
+    for flag in [False, False, True, False]:
+        result = post('SetEnabled', dict(questId='TestWrite', isEnabled=flag, moderator='Fake'))
+        assert result['isEnabled'] is flag and result['questVersion'] == 1
+    original = load()
+    update = dict(quest=original, expectedVersion=1, changeComment='Round trip')
+    post('SaveQuest', dict(update, quest=dict(original, questId='testwrite')), 409)
+    for problem in ['missing', 'objective', 'duplicate', 'dates', 'faction', 'void']:
+        bad = deepcopy(update)
+        doc = bad['quest']
+        doc['questName'] = 'Should roll back'
+        if problem == 'missing':
+            del doc['rewards']['guaranteed']
+        elif problem == 'objective':
+            doc['steps'][0]['neededItems'] = 0
+        elif problem == 'duplicate':
+            doc['rewards']['selectable'][1]['order'] = 1
+        elif problem == 'dates':
+            doc['availability']['availableUntil'] = '2019-01-01T00:00:00Z'
+        elif problem == 'faction':
+            doc['requirements'][0]['factionId'] = 'Old'
+        else:
+            doc['questDevStatus'] = 'Void'
+        invalid = post('ValidateQuest', bad)
+        assert not invalid['valid'] and invalid['errors']
+        assert post('SaveQuest', bad, 422)['errorCode'] == invalid['errors'][0]['code']
+        assert load() == original
+    assert post('ValidateQuest', update)['valid'] and load() == original
+    saved = post('SaveQuest', update)
+    assert saved['created'] is False and saved['questVersion'] == 2
+    current = load()
+    for key in original.keys() - {'questVersion','publishedAt','modifiedAt','changeComment'}:
+        assert current[key] == original[key], key
+    assert current['changeComment'] == 'Round trip' and not current['isEnabled']
+    stale = post('SaveQuest', update, 409)
+    assert stale['expectedVersion'] == 1 and stale['currentVersion'] == 2
+    assert stale['modifiedBy'] == 'TestService'
+    candidates = [dict(quest=dict(load(), isEnabled=True, questName=name), expectedVersion=2)
+                  for name in ['Alice', 'Bob']]
+    def race(candidate):
+        conn = http.client.HTTPConnection('127.0.0.1', port, timeout=6)
+        conn.request('POST', PREFIX + 'SaveQuest', json.dumps(candidate), {'Content-Type':'application/json'})
+        response = conn.getresponse()
+        data = json.loads(response.read())
+        if response.status == 409:
+            assert data['errorCode'] == 'QUEST_VERSION_CONFLICT'
+        return response.status
+    with ThreadPoolExecutor(2) as pool:
+        assert sorted(pool.map(race, candidates)) == [200, 409]
+    latest = load()
+    assert not latest['isEnabled'] and latest['questVersion'] == 3
+    assert sql("SELECT COUNT(*) FROM QuestVersions WHERE QuestId='TestWrite'") == '3'
+    assert sql("SELECT QuestName FROM QuestVersions WHERE QuestId='TestWrite' AND QuestVersion=1") == first['questName']
+    assert sql(progress) == '1'
+    cycle = dict(draft, questId='Cycle', questReqId='TestWrite')
+    post('SaveQuest', dict(quest=cycle, expectedVersion=0), 201)
+    circular = dict(quest=dict(latest, questReqId='Cycle'), expectedVersion=3)
+    assert post('SaveQuest', circular, 422)['errorCode'] == 'CIRCULAR_QUEST_REQUIREMENT'
+    large = dict(latest, steps=[dict(latest['steps'][0], questStepId=i) for i in range(1, 60)])
+    assert post('ValidateQuest', dict(quest=large, expectedVersion=3))['valid']
+    assert load() == latest
+
+
 def run(sock):
     # CREATE DATABASE deliberately fails if this schema already exists.
     mysql = ['mysql', '--no-defaults', '-uroot', '-S', str(sock)]
@@ -99,7 +199,7 @@ def run(sock):
         listener.bind(('127.0.0.1', 0))
         port = listener.getsockname()[1]
     env = dict(os.environ, DARA_DB_URI='unix://' + str(sock), DARA_DB_NAME='test_quest_x_admin',
-               DARA_DB_USER='qx_http', DARA_DB_PASSWORD=password, DARA_DB_WORKERS='1',
+               DARA_DB_USER='qx_http', DARA_DB_PASSWORD=password, DARA_DB_WORKERS='2', DARA_QUEST_ADMIN_ACTOR='TestService',
                DARA_API_HOST='127.0.0.1', DARA_API_PORT=str(port))
     with process([sys.argv[1]], env=env) as server:
         for _ in range(100):
@@ -110,7 +210,10 @@ def run(sock):
                     break
             except OSError:
                 time.sleep(.05)
-        check(port)
+        def sql(statement):
+            return subprocess.check_output(mysql + ['-BN', 'test_quest_x_admin', '-e', statement],
+                                           text=True).strip()
+        check(port, sql)
 
 
 if __name__ == '__main__':
