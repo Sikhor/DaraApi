@@ -1,0 +1,353 @@
+#include "quest_x_admin_repository.h"
+#include <functional>
+#include <cppconn/connection.h>
+#include <cppconn/datatype.h>
+#include <cppconn/prepared_statement.h>
+#include <cppconn/resultset.h>
+#include <memory>
+#include <stdexcept>
+
+namespace quest_x {
+namespace {
+std::string stringValue(sql::ResultSet& row, const char* column)
+{
+    return row.isNull(column) ? "" : row.getString(column).asStdString();
+}
+
+std::string timestamp(sql::ResultSet& row, const char* column)
+{
+    auto value = stringValue(row, column);
+    value.at(10) = 'T';
+    if (value.substr(19) == ".000000") value.resize(19);
+    return value + 'Z';
+}
+
+QuestXJournal readJournal(sql::ResultSet& row)
+{
+    QuestXJournal value;
+    value.showInJournal = row.getBoolean("ShowInJournal");
+    value.canAbandon = row.getBoolean("CanAbandon");
+    value.autoTrack = row.getBoolean("AutoTrack");
+    return value;
+}
+
+QuestXRepeat readRepeat(sql::ResultSet& row)
+{
+    QuestXRepeat value;
+    value.repeatType = stringValue(row, "RepeatType");
+    value.repeatCooldownSeconds = row.getUInt("RepeatCooldownSeconds");
+    value.resetTimeUTC = stringValue(row, "ResetTimeUTC");
+    value.resetWeekday = row.getUInt("ResetWeekday");
+    return value;
+}
+
+QuestXTiming readTiming(sql::ResultSet& row)
+{
+    QuestXTiming value;
+    value.timeLimitSeconds = row.getUInt("TimeLimitSeconds");
+    value.allowRetry = row.getBoolean("AllowRetry");
+    value.retryCooldownSeconds = row.getUInt("RetryCooldownSeconds");
+    return value;
+}
+
+QuestXAvailability readAvailability(sql::ResultSet& row)
+{
+    QuestXAvailability value;
+    value.availabilityType = stringValue(row, "AvailabilityType");
+    if (!row.isNull("AvailableFrom")) {
+        value.availableFrom = timestamp(row, "AvailableFrom");
+    }
+    if (!row.isNull("AvailableUntil")) {
+        value.availableUntil = timestamp(row, "AvailableUntil");
+    }
+    value.expireOnAvailabilityEnd = row.getBoolean("ExpireOnAvailabilityEnd");
+    return value;
+}
+
+QuestXGroup readGroup(sql::ResultSet& row)
+{
+    QuestXGroup value;
+    value.recommendedPlayers = row.getUInt("RecommendedPlayers");
+    value.requiredGroupSize = row.getUInt("RequiredGroupSize");
+    value.canShare = row.getBoolean("CanShare");
+    value.creditPolicy = stringValue(row, "CreditPolicy");
+    value.creditRadius = row.getDouble("CreditRadius");
+    value.requireContribution = row.getBoolean("RequireContribution");
+    return value;
+}
+
+QuestXFailure readFailure(sql::ResultSet& row)
+{
+    QuestXFailure value;
+    value.failOnDeath = row.getBoolean("FailOnDeath");
+    value.failOnGroupLeave = row.getBoolean("FailOnGroupLeave");
+    value.failOnZoneLeave = row.getBoolean("FailOnZoneLeave");
+    value.failOnTargetDeath = row.getBoolean("FailOnTargetDeath");
+    value.failureTargetId = stringValue(row, "FailureTargetId");
+    value.failureZoneId = stringValue(row, "FailureZoneId");
+    return value;
+}
+
+QuestXStep readStep(sql::ResultSet& row)
+{
+    QuestXStep value;
+    value.questStepId = row.getInt("QuestStepId");
+    if (!row.isNull("QuestStepOrder")) {
+        value.questStepOrder = row.getInt("QuestStepOrder");
+    }
+    value.questStepName = stringValue(row, "QuestStepName");
+    value.questStepDescription = stringValue(row, "QuestStepDescription");
+    value.questStepSuccessMsg = stringValue(row, "QuestStepSuccessMsg");
+    value.action = stringValue(row, "Action");
+    value.itemName = stringValue(row, "ItemName");
+    value.actionReceiver = stringValue(row, "ActionReceiver");
+    value.neededItems = row.getInt("NeededItems");
+    value.questStepZoneId = stringValue(row, "QuestStepZoneId");
+    value.questStepArea = stringValue(row, "QuestStepArea");
+    value.objectiveGroup = row.getUInt("ObjectiveGroup");
+    value.isOptional = row.getBoolean("IsOptional");
+    value.isHidden = row.getBoolean("IsHidden");
+    value.isBonus = row.getBoolean("IsBonus");
+    value.bonusXP = row.getUInt("BonusXP");
+    value.bonusRewardId = stringValue(row, "BonusRewardId");
+    return value;
+}
+
+QuestXRequirement readRequirement(sql::ResultSet& row)
+{
+    QuestXRequirement value;
+    value.group = row.getUInt("RequirementGroup");
+    value.type = stringValue(row, "RequirementType");
+    value.target = stringValue(row, "RequiredId");
+    value.amount = row.getInt64("RequiredAmount");
+    value.enabled = row.getBoolean("IsEnabled");
+    value.adminComment = stringValue(row, "AdminComment");
+    return value;
+}
+
+QuestXReward readReward(sql::ResultSet& row)
+{
+    QuestXReward value;
+    value.rewardId = stringValue(row, "RewardId");
+    value.order = row.getUInt("RewardOrder");
+    value.enabled = row.getBoolean("IsEnabled");
+    value.adminComment = stringValue(row, "AdminComment");
+    return value;
+}
+
+QuestXFactionReward readFactionReward(sql::ResultSet& row)
+{
+    QuestXFactionReward value;
+    value.factionId = stringValue(row, "FactionId");
+    value.reputationChange = row.getInt64("ReputationChange");
+    value.enabled = row.getBoolean("IsEnabled");
+    value.adminComment = stringValue(row, "AdminComment");
+    return value;
+}
+
+QuestXDefinition readDefinition(sql::ResultSet& row)
+{
+    QuestXDefinition value;
+    value.questId = stringValue(row, "QuestId");
+    value.questName = stringValue(row, "QuestName");
+    value.questDescription = stringValue(row, "QuestDescription");
+    value.shortDescription = stringValue(row, "ShortDescription");
+    value.successMsg = stringValue(row, "SuccessMsg");
+    value.completionDescription = stringValue(row, "CompletionDescription");
+    value.failureMessage = stringValue(row, "FailureMessage");
+    value.questGiver = stringValue(row, "QuestGiver");
+    value.questZoneId = stringValue(row, "QuestZoneId");
+    if (!row.isNull("QuestOrder")) {
+        value.questOrder = row.getInt("QuestOrder");
+    }
+    value.questType = stringValue(row, "QuestType");
+    value.questCategory = stringValue(row, "QuestCategory");
+    value.questDifficulty = stringValue(row, "QuestDifficulty");
+    value.questPriority = row.getInt("QuestPriority");
+    value.questLevel = row.getInt("QuestLevel");
+    value.questXP = row.getInt("QuestXP");
+    value.questDevStatus = stringValue(row, "QuestDevStatus");
+    value.restrictedClass = stringValue(row, "RestrictedClass");
+    if (!row.isNull("TimelineId")) {
+        value.timelineId = stringValue(row, "TimelineId");
+    }
+    value.questReqId = stringValue(row, "QuestReqId");
+    value.questIconId = stringValue(row, "QuestIconId");
+    value.questImageId = stringValue(row, "QuestImageId");
+    value.journal = readJournal(row);
+    value.repeat = readRepeat(row);
+    value.timing = readTiming(row);
+    value.availability = readAvailability(row);
+    value.group = readGroup(row);
+    value.failure = readFailure(row);
+    return value;
+}
+
+QuestXAdminMetadata readAdminMetadata(sql::ResultSet& row)
+{
+    QuestXAdminMetadata value;
+    value.isEnabled = row.getBoolean("IsEnabled");
+    if (!row.isNull("CreatedBy")) {
+        value.createdBy = stringValue(row, "CreatedBy");
+    }
+    if (!row.isNull("ModifiedBy")) {
+        value.modifiedBy = stringValue(row, "ModifiedBy");
+    }
+    if (!row.isNull("ModifiedAt")) {
+        value.modifiedAt = timestamp(row, "ModifiedAt");
+    }
+    return value;
+}
+
+QuestXAdminListItem readAdminListItem(sql::ResultSet& row)
+{
+    QuestXAdminListItem value;
+    value.questId = stringValue(row, "QuestId");
+    value.questName = stringValue(row, "QuestName");
+    value.questGiver = stringValue(row, "QuestGiver");
+    value.questZoneId = stringValue(row, "QuestZoneId");
+    value.questCategory = stringValue(row, "QuestCategory");
+    value.questDifficulty = stringValue(row, "QuestDifficulty");
+    value.questLevel = row.getInt("QuestLevel");
+    value.questVersion = row.getUInt("QuestVersion");
+    value.questDevStatus = stringValue(row, "QuestDevStatus");
+    value.stepCount = row.getInt64("StepCount");
+    value.metadata = readAdminMetadata(row);
+    return value;
+}
+
+QuestXAdminQuest readAdminQuest(sql::ResultSet& row)
+{
+    QuestXAdminQuest value;
+    value.questVersion = row.getUInt("QuestVersion");
+    if (!row.isNull("PublishedBy")) {
+        value.publishedBy = stringValue(row, "PublishedBy");
+    }
+    if (!row.isNull("PublishedAt")) {
+        value.publishedAt = timestamp(row, "PublishedAt");
+    }
+    if (!row.isNull("ChangeComment")) {
+        value.changeComment = stringValue(row, "ChangeComment");
+    }
+    value.metadata = readAdminMetadata(row);
+    value.definition = readDefinition(row);
+    return value;
+}
+
+QuestXAdminFaction readAdminFaction(sql::ResultSet& row)
+{
+    QuestXAdminFaction value;
+    value.factionId = stringValue(row, "FactionId");
+    value.factionName = stringValue(row, "FactionName");
+    value.isActive = row.getBoolean("IsActive");
+    return value;
+}
+
+QuestXAdminTimeline readAdminTimeline(sql::ResultSet& row)
+{
+    QuestXAdminTimeline value;
+    value.timelineId = stringValue(row, "timelineid");
+    value.timeline = stringValue(row, "Timeline");
+    return value;
+}
+
+template<class... Readers>
+void results(sql::Statement& statement, const char* command, Readers... readers)
+{
+    using Reader = std::function<void(sql::ResultSet&)>;
+    const Reader handlers[] = {readers...};
+    std::size_t index = 0;
+    bool rows = statement.execute(command);
+    while (rows || statement.getUpdateCount() != static_cast<uint64_t>(-1)) {
+        if (rows) {
+            std::unique_ptr<sql::ResultSet> set(statement.getResultSet());
+            if (index >= sizeof...(readers)) {
+                throw std::runtime_error("Unexpected result set");
+            }
+            handlers[index++](*set);
+        }
+        rows = statement.getMoreResults();
+    }
+    if (index != sizeof...(readers)) {
+        throw std::runtime_error("Missing result set");
+    }
+}
+
+template<class T>
+auto collect(std::vector<T>& target, T (*map)(sql::ResultSet&))
+{
+    return [&target, map](sql::ResultSet& rows) {
+        while (rows.next()) {
+            target.push_back(map(rows));
+        }
+    };
+}
+
+void requireRow(sql::ResultSet& rows)
+{
+    if (!rows.next()) {
+        throw std::runtime_error("Missing result row");
+    }
+}
+} // namespace
+
+QuestXAdminListResponse read(sql::Statement& statement, const QuestXAdminListRequest& query)
+{
+    // Bind session variables separately so the legacy connector can drain CALL results.
+    std::unique_ptr<sql::PreparedStatement> bind(statement.getConnection()->prepareStatement(
+        "SET @qx_search=?, @qx_zone=?, @qx_giver=?, @qx_category=?, @qx_enabled=?, @qx_page=?, @qx_size=?"));
+    int i = 1;
+    for (auto value : {&query.search, &query.zoneId, &query.questGiver, &query.category}) {
+        if (*value) bind->setString(i++, **value);
+        else bind->setNull(i++, sql::DataType::VARCHAR);
+    }
+    if (query.enabled) bind->setInt(5, *query.enabled);
+    else bind->setNull(5, sql::DataType::INTEGER);
+    bind->setInt(6, query.page);
+    bind->setInt(7, query.pageSize);
+    bind->executeUpdate();
+
+    QuestXAdminListResponse list{0, query.page, query.pageSize, {}};
+    results(statement, "CALL sp_QuestAdminList(@qx_search,@qx_zone,@qx_giver,@qx_category,@qx_enabled,@qx_page,@qx_size)",
+            [&](sql::ResultSet& rows) {
+                requireRow(rows);
+                list.total = rows.getInt64("Total");
+            }, collect(list.quests, readAdminListItem));
+    statement.executeUpdate("SET @qx_search=NULL,@qx_zone=NULL,@qx_giver=NULL,@qx_category=NULL,"
+                            "@qx_enabled=NULL,@qx_page=NULL,@qx_size=NULL");
+    return list;
+}
+
+QuestXAdminQuest read(sql::Statement& statement, const GetQuest& query)
+{
+    std::unique_ptr<sql::PreparedStatement> bind(
+        statement.getConnection()->prepareStatement("SET @qx_id=?"));
+    bind->setString(1, query.questId);
+    bind->executeUpdate();
+
+    QuestXAdminQuest quest;
+    auto& definition = quest.definition;
+    auto& rewards = definition.rewards;
+    results(statement, "CALL sp_QuestAdminGet(@qx_id)",
+            [&](sql::ResultSet& rows) {
+                requireRow(rows);
+                quest = readAdminQuest(rows);
+            },
+            collect(definition.steps, readStep),
+            collect(definition.requirements, readRequirement),
+            collect(rewards.guaranteed, readReward),
+            collect(rewards.selectable, readReward),
+            collect(rewards.factionRewards, readFactionReward));
+    statement.executeUpdate("SET @qx_id=NULL");
+    return quest;
+}
+
+QuestXAdminReferenceData read(sql::Statement& statement, const GetReferenceData&)
+{
+    QuestXAdminReferenceData data;
+    results(statement, "CALL sp_FactionGetAll()", collect(data.factions, readAdminFaction));
+    results(statement, "SELECT timelineid, Timeline FROM Timeline ORDER BY timelineid",
+            collect(data.timelines, readAdminTimeline));
+    return data;
+}
+} // namespace quest_x

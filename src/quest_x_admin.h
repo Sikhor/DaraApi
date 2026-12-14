@@ -1,0 +1,75 @@
+#pragma once
+
+#include "quest_x.h"
+#include <variant>
+
+namespace quest_x {
+struct QuestXAdminMetadata {
+    bool isEnabled{};
+    std::optional<std::string> createdBy{};
+    std::optional<std::string> modifiedBy{};
+    std::optional<std::string> modifiedAt{};
+};
+
+struct QuestXAdminListItem {
+    std::string questId{};
+    std::string questName{};
+    std::string questGiver{};
+    std::string questZoneId{};
+    std::string questCategory{};
+    std::string questDifficulty{};
+    std::int32_t questLevel{};
+    std::uint32_t questVersion{};
+    std::string questDevStatus{};
+    std::int64_t stepCount{};
+    QuestXAdminMetadata metadata{};
+};
+
+struct QuestXAdminQuest {
+    std::uint32_t questVersion{};
+    std::optional<std::string> publishedBy{};
+    std::optional<std::string> publishedAt{};
+    std::optional<std::string> changeComment{};
+    QuestXAdminMetadata metadata{};
+    QuestXDefinition definition{};
+};
+
+struct QuestXAdminFaction {
+    std::string factionId{};
+    std::string factionName{};
+    bool isActive{};
+};
+
+struct QuestXAdminTimeline {
+    std::string timelineId{};
+    std::string timeline{};
+};
+
+struct QuestXAdminReferenceData {
+    std::vector<QuestXAdminFaction> factions{};
+    std::vector<QuestXAdminTimeline> timelines{};
+};
+
+struct QuestXAdminListRequest {
+    std::optional<std::string> search, zoneId, questGiver, category;
+    std::optional<bool> enabled;
+    int page = 1;
+    int pageSize = 50;
+};
+
+struct QuestXAdminListResponse {
+    std::int64_t total = 0;
+    int page = 1;
+    int pageSize = 50;
+    std::vector<QuestXAdminListItem> quests;
+};
+
+struct GetQuest { std::string questId; };
+struct GetReferenceData {};
+using Query = std::variant<QuestXAdminListRequest, GetQuest, GetReferenceData>;
+
+struct Response {
+    unsigned status;
+    std::string body;
+};
+} // namespace quest_x

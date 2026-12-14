@@ -1,4 +1,7 @@
 #include "quest.h"
+#include "quest_x_admin_controller.h"
+#include "quest_x_admin_service.h"
+#include "quest_x_json.h"
 
 #include <boost/asio.hpp>
 #include <boost/beast.hpp>
@@ -187,6 +190,14 @@ public:
         });
     }
 
+    bool admin(const quest_x::Query& query, quest_x::Response& response) const
+    {
+        return run_statement("QuestXAdmin", [&](sql::Statement& statement) {
+            response = quest_x::execute(statement, query);
+            return true;
+        }, &response);
+    }
+
     bool latest_loot(std::string& body) const
     {
         return query("latest loot",
@@ -253,7 +264,7 @@ private:
     };
 
     template <typename Run>
-    bool run_statement(const char* operation, Run run) const
+    bool run_statement(const char* operation, Run run, quest_x::Response* admin_response = nullptr) const
     {
         const auto started = std::chrono::steady_clock::now();
         const auto elapsed = [started] {
@@ -285,6 +296,9 @@ private:
                 elapsed(), " ms total");
             return success;
         } catch (const sql::SQLException& error) {
+            if (admin_response) {
+                *admin_response = quest_x::databaseError(error);
+            }
             log(true, "MySQL ", operation, ' ', phase, " failed after ", elapsed(),
                 " ms (code ", error.getErrorCode(), ", SQLSTATE ", error.getSQLState(),
                 "): ", mysql_error_description(error.getErrorCode()));
@@ -313,7 +327,7 @@ public:
     }
 
     // Submissions and completions run on the HTTP event loop.
-    template <typename Work, typename Completion>
+    template <typename Result = std::string, typename Work, typename Completion>
     bool submit(Work work, Completion complete)
     {
         if (pending_ >= capacity_) {
@@ -321,7 +335,7 @@ public:
         }
         ++pending_;
         net::post(pool_, [this, work = std::move(work), complete = std::move(complete)]() mutable {
-            std::string body;
+            Result body{};
             bool success = false;
             try {
                 success = work(database_, body);
@@ -430,6 +444,25 @@ private:
     void respond()
     {
         const auto& request = parser_.get();
+        auto target = request.target();
+        auto admin = quest_x::route({target.data(), target.size()}, request.method() == http::verb::get);
+        if (auto* response = std::get_if<quest_x::Response>(&admin)) {
+            write_admin(*response);
+            return;
+        }
+        if (auto* query = std::get_if<quest_x::Query>(&admin)) {
+            if (!database_.submit<quest_x::Response>(
+                    [query = std::move(*query)](const Database& database, quest_x::Response& result) {
+                        return database.admin(query, result);
+                    },
+                    [self = shared_from_this()](bool, quest_x::Response result) {
+                        if (!result.status) result = quest_x::internalError();
+                        self->write_admin(result);
+                    })) {
+                write_admin(quest_x::error(503, "DATABASE_BUSY", "Database busy."));
+            }
+            return;
+        }
         if (request_path(request) == "/QuestGetOpen") {
             if (request.method() != http::verb::post) {
                 write_quest(http::status::method_not_allowed, R"({"error":"method_not_allowed"})", "POST");
@@ -492,6 +525,15 @@ private:
                 })) {
             write_quest(http::status::service_unavailable, R"({"error":"database_busy"})");
         }
+    }
+
+    void write_admin(const quest_x::Response& result)
+    {
+        const auto& request = parser_.get();
+        auto response = json_response(request, request_path(request), static_cast<http::status>(result.status),
+                                      result.body, result.status == 405 ? "GET" : nullptr);
+        response.set(http::field::cache_control, "no-store");
+        write(std::move(response));
     }
 
     void write_quest(http::status status, std::string_view body, const char* allow = nullptr)

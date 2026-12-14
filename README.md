@@ -76,6 +76,23 @@ curl -i http://127.0.0.1:8080/QuestGetOpen \
   -H 'Content-Type: application/json' --data '{"charName":"ExampleCharacter"}'
 ```
 
+## QuestXAdmin read API
+
+The [QuestXAdmin contract](docs/QuestXAdmin.md) covers three GET endpoints under
+`/api/QuestXAdmin/` named `GetQuests`, `GetQuest` and `GetReferenceData`.
+They have no application authentication. Restrict access to trusted administration
+clients at the network boundary. The MySQL account needs EXECUTE on
+`sp_QuestAdminList`, `sp_QuestAdminGet` and `sp_FactionGetAll`, plus SELECT on
+`Timeline`. The legacy quest endpoint keeps its existing permissions.
+
+Run unit tests after `make build` with `ctest --test-dir build --output-on-failure`.
+For HTTP integration tests, run `python3 tests/test_quest_x_admin.py build/DaraApi`
+as a non-root user with MySQL 8 server and client tools on PATH. The script starts
+its own socket-only MySQL instance in a temporary directory, loads both SQL
+modules and a fixture, and runs the API on loopback. It ignores the game's database
+settings. To include this suite in CTest, configure CMake with
+`-DQUEST_X_ADMIN_INTEGRATION=ON`.
+
 ## One-off MySQL test
 
 From the repository directory, load your local `.env` and run the test:

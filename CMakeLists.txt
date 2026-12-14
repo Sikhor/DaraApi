@@ -14,3 +14,27 @@ target_compile_features(DaraApi PRIVATE cxx_std_17)
 target_compile_definitions(DaraApi PRIVATE BOOST_ERROR_CODE_HEADER_ONLY)
 target_include_directories(DaraApi PRIVATE "${MYSQL_CONNECTOR_INCLUDE_DIR}" "${JSON_C_INCLUDE_DIR}")
 target_link_libraries(DaraApi PRIVATE Boost::boost Threads::Threads "${MYSQL_CONNECTOR_LIBRARY}" "${JSON_C_LIBRARY}")
+
+add_library(QuestXAdmin STATIC
+    src/quest_x_json.cpp
+    src/quest_x_admin_controller.cpp
+    src/quest_x_admin_service.cpp
+    src/quest_x_admin_repository.cpp)
+target_compile_features(QuestXAdmin PUBLIC cxx_std_17)
+target_include_directories(QuestXAdmin PUBLIC src PRIVATE "${MYSQL_CONNECTOR_INCLUDE_DIR}" "${JSON_C_INCLUDE_DIR}")
+target_link_libraries(QuestXAdmin PRIVATE Boost::boost "${MYSQL_CONNECTOR_LIBRARY}" "${JSON_C_LIBRARY}")
+target_link_libraries(DaraApi PRIVATE QuestXAdmin)
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(QuestXAdminTests tests/quest_x_admin_tests.cpp)
+    target_link_libraries(QuestXAdminTests PRIVATE QuestXAdmin)
+    add_test(NAME QuestXAdminUnit COMMAND QuestXAdminTests)
+
+    option(QUEST_X_ADMIN_INTEGRATION "Run HTTP tests with a private local MySQL instance" OFF)
+    if(QUEST_X_ADMIN_INTEGRATION)
+        find_package(Python3 REQUIRED COMPONENTS Interpreter)
+        add_test(NAME QuestXAdminHttp COMMAND "${Python3_EXECUTABLE}"
+                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_quest_x_admin.py" $<TARGET_FILE:DaraApi>)
+    endif()
+endif()

@@ -1,0 +1,37 @@
+#include "quest_x_admin_controller.h"
+#include "quest_x_json.h"
+#include <stdexcept>
+
+using namespace quest_x;
+
+void check(bool condition)
+{
+    if (!condition) throw std::runtime_error("QuestXAdmin assertion failed");
+}
+
+int main()
+{
+    check(std::holds_alternative<std::monostate>(route("/QuestGetOpen", false)));
+    check(std::holds_alternative<std::monostate>(route("/api/QuestXAdmin/SaveQuest", false)));
+    auto list = std::get<QuestXAdminListRequest>(std::get<Query>(
+        route("/api/QuestXAdmin/GetQuests?search=A%2BB+C&enabled=false&pageSize=200", true)));
+    check(list.search == "A+B C" && list.enabled == false && list.pageSize == 200);
+    check(!list.zoneId && list.page == 1);
+    for (auto param : {"search=%", "search=%GG", "search=%C0%80", "search=%00", "page=2147483648",
+                       "page=-1", "pageSize=0", "enabled=1", "page=1&page=2", "unknown=a"}) {
+        check(std::get<Response>(route(std::string("/api/QuestXAdmin/GetQuests?") + param, true)).status == 400);
+    }
+    QuestXAdminQuest quest;
+    quest.definition.requirements.push_back({1, "QuestCompleted", "Prior", 1, true, ""});
+    auto json = serialize(quest).body;
+    for (auto field : {R"("questId":"Prior")", R"("questOrder":null)", R"("modifiedBy":null)",
+                       R"("isEnabled":false)", R"("guaranteed":[])", R"("questXP":0)"}) {
+        check(json.find(field) != std::string::npos);
+    }
+    check(json.find("factionId") == std::string::npos);
+    quest.definition.requirements.front().amount = INT64_MAX;
+    quest.definition.rewards.factionRewards.push_back({"Faction", INT64_MIN, false, ""});
+    json = serialize(quest).body;
+    check(json.find(R"("amount":9223372036854775807)") != std::string::npos);
+    check(json.find(R"("reputationChange":-9223372036854775808)") != std::string::npos);
+}
