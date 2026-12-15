@@ -1,3 +1,4 @@
+#include "auth.h"
 #include "quest.h"
 #include "quest_x_admin_controller.h"
 #include "quest_x_admin_service.h"
@@ -429,8 +430,8 @@ Response handle_request(const Request& request, Readiness readiness)
 
 class Session : public std::enable_shared_from_this<Session> {
 public:
-    Session(tcp::socket socket, DatabaseWorkers& database)
-        : stream_(std::move(socket)), database_(database)
+    Session(tcp::socket socket, DatabaseWorkers& database, const auth::Verifier& verifier)
+        : stream_(std::move(socket)), database_(database), verifier_(verifier)
     {
         parser_.header_limit(8192);
         parser_.body_limit(1024 * 1024);
@@ -455,9 +456,47 @@ public:
     }
 
 private:
+    void deny(bool admin, bool forbidden)
+    {
+        const auto status = forbidden ? http::status::forbidden : http::status::unauthorized;
+        const auto body = admin ? quest_x::error(static_cast<int>(status),
+            forbidden ? "FORBIDDEN" : "UNAUTHORIZED",
+            forbidden ? "Quest administrator access required." : "A valid bearer token is required.").body
+            : std::string(forbidden ? R"({"error":"forbidden"})" : R"({"error":"unauthorized"})");
+        const auto& request = parser_.get();
+        auto response = json_response(request, admin ? "/api/QuestXAdmin/" : request_path(request),
+                                      status, body);
+        if (!forbidden) response.set(http::field::www_authenticate, "Bearer");
+        response.set(http::field::cache_control, "no-store");
+        write(std::move(response));
+    }
+
+    bool authorize(bool admin)
+    {
+        const auto& request = parser_.get();
+        const auto header = request[http::field::authorization];
+        if (request.count(http::field::authorization) == 1 &&
+            beast::iequals(header.substr(0, 7), "Bearer ")) {
+            identity_ = verifier_(std::string(header.substr(7)));
+        }
+        if (identity_ && (!admin || identity_->quest_admin)) return true;
+        deny(admin, identity_.has_value());
+        return false;
+    }
+
     void respond()
     {
         const auto& request = parser_.get();
+        const auto path = request_path(request);
+        const bool is_admin = path.starts_with("/api/QuestXAdmin/");
+        if ((is_admin || path == "/QuestGetOpen") && !authorize(is_admin)) return;
+
+        // The loopback listener also receives Apache requests marked by the HTTPS vhost.
+        if (path == "/ready" && (request.count("X-Forwarded-Proto") ||
+                request.count("X-Forwarded-For") || request.count("Forwarded"))) {
+            deny(false, true);
+            return;
+        }
         if (admin_write_path()) {
             if (request.method() != http::verb::post) {
                 write_admin(quest_x::error(405, "METHOD_NOT_ALLOWED", "Use POST for this endpoint."));
@@ -577,6 +616,10 @@ private:
             write_quest(http::status::bad_request, R"({"error":"invalid_char_name"})");
             return;
         }
+        if (!identity_ || identity_->character != *name) {
+            deny(false, true);
+            return;
+        }
         if (!database_.submit(
                 [name = std::move(*name)](const Database& database, std::string& body) {
                     return database.open_quests(name, body);
@@ -631,19 +674,21 @@ private:
     http::request_parser<http::string_body> parser_;
     Response response_;
     DatabaseWorkers& database_;
+    const auth::Verifier& verifier_;
+    std::optional<auth::Identity> identity_;
 };
 
-void accept_connections(tcp::acceptor& acceptor, DatabaseWorkers& database)
+void accept_connections(tcp::acceptor& acceptor, DatabaseWorkers& database, const auth::Verifier& verifier)
 {
-    acceptor.async_accept([&acceptor, &database](beast::error_code error, tcp::socket socket) {
+    acceptor.async_accept([&acceptor, &database, &verifier](beast::error_code error, tcp::socket socket) {
         if (!error) {
-            std::make_shared<Session>(std::move(socket), database)->run();
+            std::make_shared<Session>(std::move(socket), database, verifier)->run();
         } else if (error == net::error::operation_aborted) {
             return;
         } else {
             throw boost::system::system_error(error);
         }
-        accept_connections(acceptor, database);
+        accept_connections(acceptor, database, verifier);
     });
 }
 } // namespace
@@ -668,6 +713,7 @@ int main(int argc, char* argv[])
             return std::cout ? EXIT_SUCCESS : EXIT_FAILURE;
         }
 
+        const auto verifier = auth::make_verifier(required_environment("DARA_API_JWT_SECRET"));
         const auto address = net::ip::address_v4::loopback();
         const auto port = positive_setting("DARA_API_PORT", "8080", 65535);
         const auto workers = positive_setting("DARA_DB_WORKERS", "4", 64);
@@ -685,7 +731,7 @@ int main(int argc, char* argv[])
 
         log(false, "DaraApi listening on ", acceptor.local_endpoint(), " with ", workers,
             " database worker(s) and ", queue_limit, " waiting slot(s)");
-        accept_connections(acceptor, database_workers);
+        accept_connections(acceptor, database_workers, verifier);
         context.run();
     } catch (const std::exception& error) {
         log(true, "DaraApi: ", error.what());

@@ -6,6 +6,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import json
 import math
+import os
 import shutil
 import statistics
 import subprocess
@@ -26,9 +27,9 @@ def request(url, payload, timeout):
             "--output", "/dev/null", "--write-out", "%{http_code} %{time_total}",
             "--max-time", str(timeout), "--request", "POST",
             "--header", "Content-Type: application/json",
-            "--data-binary", "@-", "--url", url,
+            "--header", "@-", "--data-raw", payload, "--url", url,
         ],
-        input=payload.encode("utf-8"),
+        input=("Authorization: Bearer " + os.environ["DARA_API_TOKEN"] + "\n").encode(),
         capture_output=True,
         check=False,
     )
@@ -41,7 +42,7 @@ def request(url, payload, timeout):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--base-url", default="https://gameinfo.daraempire.com")
+    parser.add_argument("--base-url", default="https://gameinfo.daraempire.com/api/v001/daraapi")
     parser.add_argument("--path", default="/QuestGetOpen", help="HTTP path, beginning with /")
     parser.add_argument(
         "--data", action="append", metavar="JSON",
@@ -55,6 +56,8 @@ def main():
     parser.add_argument("--timeout", type=positive_integer, default=10,
                         help="timeout per request in seconds (default: 10)")
     args = parser.parse_args()
+    if not os.environ.get("DARA_API_TOKEN"):
+        parser.error("set DARA_API_TOKEN to the issued player JWT")
     if shutil.which("curl") is None:
         parser.error("curl is required")
     if not args.path.startswith("/") or args.path.startswith("//"):

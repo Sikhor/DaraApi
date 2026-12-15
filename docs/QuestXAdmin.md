@@ -3,9 +3,13 @@
 Remote clients must use HTTPS through Apache. DaraApi accepts HTTP only on loopback.
 
 The five read endpoints accept GET requests with UTF-8 URL-encoded query parameters and no body.
-Access is controlled by the deployment network. Anyone who can reach the API can read
-disabled quests and staff metadata, publish new versions and toggle availability.
-There is no application authentication. Audit records use the server setting
+All eight endpoints require `Authorization: Bearer <JWT>` with the signed
+`quest_admin` role and `dara-api` audience. See [token requirements](../README.md#bearer-tokens).
+Prefix paths below with `https://gameinfo.daraempire.com/api/v001/daraapi`.
+Missing or invalid credentials return HTTP 401 with `WWW-Authenticate: Bearer`.
+A valid token without that role returns HTTP 403. Both use the error envelope below.
+
+Audit records use the server setting
 `DARA_QUEST_ADMIN_ACTOR` (default `DaraApi`). It identifies the service only. Responses use JSON and `Cache-Control: no-store`.
 
 ## GET /api/QuestXAdmin/GetQuests
@@ -340,10 +344,11 @@ This example builds the request from an existing quest and validates it through 
 against the running API. Replace the ID with one in your database.
 
 ```bash
-base=https://gameinfo.daraempire.com/api/QuestXAdmin
-curl -fsSG "$base/GetQuest" --data-urlencode 'questId=__TEST_J' |
+base=https://gameinfo.daraempire.com/api/v001/daraapi/api/QuestXAdmin
+auth_header() { printf 'Authorization: Bearer %s\n' "$DARA_API_TOKEN"; }
+auth_header | curl -H @- -fsSG "$base/GetQuest" --data-urlencode 'questId=__TEST_J' |
   jq -e 'select(.success) | {expectedVersion:.quest.questVersion,changeComment:"Review",quest:.quest}' > quest-request.json
-curl -sS -H 'Content-Type: application/json' --data-binary @quest-request.json "$base/ValidateQuest"
+auth_header | curl -H @- -sS -H 'Content-Type: application/json' --data-binary @quest-request.json "$base/ValidateQuest"
 ```
 
 ## POST /api/QuestXAdmin/ValidateQuest
@@ -405,6 +410,8 @@ Use `errorCode` for localization. For example, an unknown quest returns HTTP 404
 | Status | Codes |
 |---|---|
 | 400 | INVALID_QUERY_PARAMETERS (including duplicate or unknown keys), INVALID_LIST_PARAMETERS, QUEST_ID_REQUIRED, INVALID_QUEST_VERSION, INVALID_REQUEST, EXPECTED_VERSION_REQUIRED, INVALID_CHANGE_COMMENT |
+| 401 | UNAUTHORIZED |
+| 403 | FORBIDDEN |
 | 404 | QUEST_NOT_FOUND, QUEST_VERSION_NOT_FOUND |
 | 405 | METHOD_NOT_ALLOWED (Allow header specifies GET or POST) |
 | 409 | QUEST_ALREADY_EXISTS, QUEST_ID_RESERVED, QUEST_ID_MISMATCH, QUEST_VERSION_CONFLICT |

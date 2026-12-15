@@ -1,4 +1,6 @@
 """Run against a fresh, private MySQL instance. Never reads the game's configuration."""
+import base64
+import hmac
 import http.client
 from copy import deepcopy
 from concurrent.futures import ThreadPoolExecutor
@@ -18,6 +20,21 @@ FIXTURE = ROOT / 'tests/fixtures/quest_x_admin_3a.sql'
 PREFIX = '/api/QuestXAdmin/'
 
 
+SECRET = secrets.token_hex(32)
+
+
+def bearer(key=SECRET, alg='HS256', **claims):
+    def encode(data):
+        return base64.urlsafe_b64encode(data).rstrip(b'=').decode()
+
+    now = int(time.time())
+    payload = dict(iss='dara-game-server', aud='dara-api', iat=now, exp=now + 300,
+                   characterName='Nobody')
+    payload.update(claims)
+    message = encode(json.dumps({'alg': alg}).encode()) + '.' + encode(json.dumps(payload).encode())
+    return 'Bearer ' + message + '.' + encode(hmac.digest(key.encode(), message.encode(), 'sha256'))
+
+
 @contextmanager
 def process(command, **kwargs):
     child = subprocess.Popen(command, **kwargs)
@@ -29,19 +46,42 @@ def process(command, **kwargs):
 
 
 def check(port, sql):
-    def request(path, status=200, body=None, media='application/json'):
+    admin_token = bearer(roles=['quest_admin'], aud=['dara-chat', 'dara-api'])
+    player = bearer()
+
+    def request(path, status=200, body=None, media='application/json', token=admin_token, extra=None):
         conn = http.client.HTTPConnection('127.0.0.1', port, timeout=6)
         admin = not path.startswith('/')
-        conn.request('POST' if body else 'GET', PREFIX + path if admin else path, body, {'Content-Type': media})
+        headers = {'Content-Type': media, **(extra or {})}
+        if token:
+            headers['Authorization'] = token
+        conn.request('POST' if body else 'GET', PREFIX + path if admin else path, body, headers)
         response = conn.getresponse()
         data = json.loads(response.read())
         assert response.status == status, (path, response.status, data)
+        if status == 401:
+            assert response.getheader('WWW-Authenticate') == 'Bearer'
         if admin:
             assert response.getheader('Cache-Control') == 'no-store'
             assert data['success'] is (200 <= status < 300)
         return data
 
-    assert request('/health') == {'status': 'ok'}
+    assert request('/health', token=None) == {'status': 'ok'}
+    assert request('/ready', token=None) == {'status': 'ok'}
+    request('/ready', 403, token=None, extra={'X-Forwarded-Proto': 'https'})
+    now = int(time.time())
+    for invalid in [None, 'Basic abc', 'Bearer malformed', bearer(key='wrong'),
+                    bearer(aud='dara-chat'), bearer(iss='other'), bearer(alg='none'),
+                    bearer(iat=now-300, exp=now-60), bearer(nbf=now+120), bearer(iat=now+90),
+                    bearer(exp=None), bearer(characterName=''), bearer(roles='quest_admin')]:
+        assert request('GetQuests', 401, token=invalid)['errorCode'] == 'UNAUTHORIZED'
+    for route in ['GetQuests', 'GetQuest', 'GetVersion', 'GetVersions', 'GetReferenceData',
+                  'SaveQuest', 'SetEnabled', 'ValidateQuest']:
+        body = '{}' if route in ['SaveQuest', 'SetEnabled', 'ValidateQuest'] else None
+        assert request(route, 403, body, token=player)['errorCode'] == 'FORBIDDEN'
+    request('GetQuests', 403, token=bearer(roles=['chat_admin']))
+    request('/QuestGetOpen', 401, '{"charName":"Nobody"}', token=None)
+    request('/QuestGetOpen', 403, '{"charName":"nobody"}', token=player)
     assert request('GetQuests', 405, '{}')['errorCode'] == 'METHOD_NOT_ALLOWED'
     for invalid in ['page=0', 'pageSize=0', 'pageSize=201', 'enabled=2', 'page=1&page=2']:
         request('GetQuests?' + invalid, 400)
@@ -81,7 +121,7 @@ def check(port, sql):
         assert any(t['timelineId'] == 'Command Center' for t in refs['timelines'])
         assert 'Weekly' in refs['repeatTypes'] and 'FactionMaximum' in refs['requirementTypes']
         assert request('/ready') == {'status': 'ok'}
-        assert request('/QuestGetOpen', body='{"charName":"Nobody"}') == {'rows': []}
+        assert request('/QuestGetOpen', body='{"charName":"Nobody"}', token=player) == {'rows': []}
 
 
     def post(path, payload, status=200):
@@ -160,7 +200,7 @@ def check(port, sql):
                   for name in ['Alice', 'Bob']]
     def race(candidate):
         conn = http.client.HTTPConnection('127.0.0.1', port, timeout=6)
-        conn.request('POST', PREFIX + 'SaveQuest', json.dumps(candidate), {'Content-Type':'application/json'})
+        conn.request('POST', PREFIX + 'SaveQuest', json.dumps(candidate), {'Content-Type':'application/json', 'Authorization': admin_token})
         response = conn.getresponse()
         data = json.loads(response.read())
         if response.status == 409:
@@ -259,7 +299,7 @@ def run(sock):
         port = listener.getsockname()[1]
     env = dict(os.environ, DARA_DB_URI='unix://' + str(sock), DARA_DB_NAME='test_quest_x_admin',
                DARA_DB_USER='qx_http', DARA_DB_PASSWORD=password, DARA_DB_WORKERS='2', DARA_QUEST_ADMIN_ACTOR='TestService',
-               DARA_API_PORT=str(port))
+               DARA_API_JWT_SECRET=SECRET, DARA_API_PORT=str(port))
     with process([sys.argv[1]], env=env) as server:
         for _ in range(100):
             if server.poll() is not None:

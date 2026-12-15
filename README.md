@@ -8,12 +8,13 @@ service exposes process health and MySQL readiness over HTTP.
 Install a C++17 compiler, CMake 3.16 or later, Make, Boost 1.70 or later, and
 MySQL Connector/C++ with the JDBC API, and json-c 0.15 or later. On Ubuntu,
 install `build-essential`, `cmake`, `libboost-dev`, `libmysqlcppconn-dev`, and
-`libjson-c-dev`.
+`libjson-c-dev` and `libssl-dev`. The JWT headers are vendored from uDaraChat.
 
 Set these environment variables through your shell or service manager.
 
 | Variable | Purpose | Default |
 | --- | --- | --- |
+| `DARA_API_JWT_SECRET` | Raw HS256 signing secret shared with the trusted game server | Required in server mode |
 | `DARA_API_PORT` | HTTP port | `8080` |
 | `DARA_DB_URI` | MySQL Connector/C++ address | `tcp://127.0.0.1:3306` |
 | `DARA_DB_NAME` | Existing game database name | Required |
@@ -46,11 +47,40 @@ to `http://127.0.0.1:9025`. Keep API routes off the plain HTTP virtual host.
 Restrict QuestXAdmin to authorized users at Apache before exposing it.
 The HTTP examples below are local checks using the default port.
 
+## Bearer tokens
+
+Configure a dedicated random secret of at least 32 bytes on the issuer and
+DaraApi. Both use the same literal UTF-8 bytes. Keep it out of clients, logs
+and Git. The server refuses to start without it. Restart after rotating it.
+
+The trusted game server should issue short-lived HS256 JWTs (for example,
+five minutes). Clients send one `Authorization: Bearer <JWT>` header on each
+quest request. DaraApi checks the signature and claims locally before SQL.
+There is no revocation lookup. Role changes take effect when tokens expire.
+Refresh a token before expiration. Deploy issuer and client support before
+switching the API because anonymous quest requests will receive HTTP 401.
+
+| Claim | Required value |
+| --- | --- |
+| `iss` | `dara-game-server` |
+| `aud` | `dara-api` or an array containing it |
+| `iat`, `exp` | Integer Unix seconds, expiration after issuance |
+| `nbf` | Optional integer Unix seconds. Time checks allow 30 seconds of skew |
+| `characterName` | Nonempty string matching the player exactly |
+| `roles` | Optional string array. All QuestXAdmin operations require `quest_admin` |
+
+Remote endpoints use the prefix `https://gameinfo.daraempire.com/api/v001/daraapi`.
+Keep Apache forwarding `Authorization` and setting `X-Forwarded-Proto`.
+Exclude `/ready` from public proxying. DaraApi rejects readiness requests
+with `Forwarded`, `X-Forwarded-For` or `X-Forwarded-Proto`. Health is public.
+The examples use `DARA_API_TOKEN` for the issued JWT.
+
 ## REST endpoints
 
 | Request | Status | JSON body |
 | --- | --- | --- |
 | `GET /health` | 200 | `{"status":"ok"}` |
+| Forwarded `/ready` | 403 | `{"error":"forbidden"}` |
 | `GET /ready` with MySQL available | 200 | `{"status":"ok"}` |
 | `GET /ready` if MySQL connection or query fails | 503 | `{"status":"database_unavailable"}` |
 | `GET /ready` if the database queue is full | 503 | `{"status":"database_busy"}` |
@@ -80,12 +110,14 @@ the same selected fields as the Node-RED flow. For example, the MySQL
 | --- | --- |
 | 200 | Quest rows returned |
 | 400 | Invalid JSON or missing, empty, or non-string `charName` |
+| 401 | Missing or invalid JWT, `{"error":"unauthorized"}` |
+| 403 | `charName` differs from the signed character, `{"error":"forbidden"}` |
 | 405 | Method other than POST |
 | 413 | Request body exceeds 16 KiB |
 | 503 | Database unavailable or database queue full |
 
 ```sh
-curl -i http://127.0.0.1:8080/QuestGetOpen \
+printf 'Authorization: Bearer %s\n' "$DARA_API_TOKEN" | curl -H @- -i http://127.0.0.1:8080/QuestGetOpen \
   -H 'Content-Type: application/json' --data '{"charName":"ExampleCharacter"}'
 ```
 
@@ -94,9 +126,7 @@ curl -i http://127.0.0.1:8080/QuestGetOpen \
 The [QuestXAdmin contract](docs/QuestXAdmin.md) covers GET `GetQuests`, `GetQuest`,
 `GetReferenceData`, `GetVersions` and `GetVersion` and POST `ValidateQuest`, `SaveQuest` and `SetEnabled` under
 `/api/QuestXAdmin/`.
-They have no application authentication. Restrict access to trusted administration
-clients at the network boundary. Anyone with access can publish quests or change
-their availability. Set `DARA_QUEST_ADMIN_ACTOR` to a nonblank service label of up
+They require the signed `quest_admin` role. Set `DARA_QUEST_ADMIN_ACTOR` to a nonblank service label of up
 to 255 characters (default `DaraApi`) for audit records. All writers share this label.
 The MySQL account needs EXECUTE on
 `sp_QuestAdminList`, `sp_QuestAdminGet`, `sp_FactionGetAll`, `sp_QuestAdminValidate`,
@@ -150,8 +180,8 @@ account needs `EXECUTE` on the procedure. The HTTP listener is skipped.
 
 ## API benchmark
 
-Requires Python 3 and curl. By default, the script sends 100 requests to
-`POST https://gameinfo.daraempire.com/QuestGetOpen`. Ten concurrent
+Requires Python 3, curl and an exported `DARA_API_TOKEN` for the requested character. By default, the script sends 100 requests to
+`POST https://gameinfo.daraempire.com/api/v001/daraapi/QuestGetOpen`. Ten concurrent
 clients each make ten sequential requests using `MeRobot`.
 
 ```sh
@@ -159,7 +189,7 @@ clients each make ten sequential requests using `MeRobot`.
 ./scripts/benchmark_api.py --path /QuestGetOpen --data '{"charName":"OtherCharacter"}'
 ```
 
-Repeat `--data` once per client to test distinct users, or use one payload
+Repeat `--data` once per client to test distinct payloads for the same character, or use one payload
 for all clients. Use `--base-url`, `--users`, and `--requests` to change the
 destination or workload. Only benchmark routes you intend to call repeatedly.
 
