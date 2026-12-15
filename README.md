@@ -14,7 +14,6 @@ Set these environment variables through your shell or service manager.
 
 | Variable | Purpose | Default |
 | --- | --- | --- |
-| `DARA_API_HOST` | HTTP bind address | `127.0.0.1` |
 | `DARA_API_PORT` | HTTP port | `8080` |
 | `DARA_DB_URI` | MySQL Connector/C++ address | `tcp://127.0.0.1:3306` |
 | `DARA_DB_NAME` | Existing game database name | Required |
@@ -24,14 +23,28 @@ Set these environment variables through your shell or service manager.
 | `DARA_DB_QUEUE_LIMIT` | Additional HTTP database requests that can wait, 1–1024 | `16` |
 
 Keep the password in your local environment or secret manager. Use a dedicated
-MySQL account with access to the game database. Run the starter on loopback or
-behind an authenticated reverse proxy on a private network. Keep the MySQL
+MySQL account with access to the game database. Keep the MySQL
 connection on a trusted network or use a secure tunnel.
 
 ```sh
 make build
 make run
 ```
+
+## Running behind Apache
+
+Run `make StartServer` to build, load the trusted Bash-compatible `.env` and
+start the server in the foreground. In a second terminal, `make CheckServer`
+loads the same file and checks the local HTTP endpoint `/health` with curl.
+It checks the process only. Test Apache HTTPS separately and use `/ready`
+for database readiness.
+
+DaraApi always binds to `127.0.0.1` and ignores legacy `DARA_API_HOST` values.
+Apache on the same host handles certificates and HTTPS. For example, with
+`DARA_API_PORT=9025`, proxy the required paths from the HTTPS virtual host
+to `http://127.0.0.1:9025`. Keep API routes off the plain HTTP virtual host.
+Restrict QuestXAdmin to authorized users at Apache before exposing it.
+The HTTP examples below are local checks using the default port.
 
 ## REST endpoints
 
@@ -138,7 +151,7 @@ account needs `EXECUTE` on the procedure. The HTTP listener is skipped.
 ## API benchmark
 
 Requires Python 3 and curl. By default, the script sends 100 requests to
-`POST http://gameinfo.daraempire.com:9025/QuestGetOpen`. Ten concurrent
+`POST https://gameinfo.daraempire.com/QuestGetOpen`. Ten concurrent
 clients each make ten sequential requests using `MeRobot`.
 
 ```sh

@@ -22,7 +22,7 @@ def positive_integer(value):
 def request(url, payload, timeout):
     result = subprocess.run(
         [
-            "curl", "--disable", "--silent", "--show-error",
+            "curl", "--disable", "--proto", "=https", "--silent", "--show-error",
             "--output", "/dev/null", "--write-out", "%{http_code} %{time_total}",
             "--max-time", str(timeout), "--request", "POST",
             "--header", "Content-Type: application/json",
@@ -41,7 +41,7 @@ def request(url, payload, timeout):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--base-url", default="http://gameinfo.daraempire.com:9025")
+    parser.add_argument("--base-url", default="https://gameinfo.daraempire.com")
     parser.add_argument("--path", default="/QuestGetOpen", help="HTTP path, beginning with /")
     parser.add_argument(
         "--data", action="append", metavar="JSON",

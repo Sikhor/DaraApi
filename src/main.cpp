@@ -668,7 +668,7 @@ int main(int argc, char* argv[])
             return std::cout ? EXIT_SUCCESS : EXIT_FAILURE;
         }
 
-        const auto address = net::ip::make_address(environment("DARA_API_HOST", "127.0.0.1"));
+        const auto address = net::ip::address_v4::loopback();
         const auto port = positive_setting("DARA_API_PORT", "8080", 65535);
         const auto workers = positive_setting("DARA_DB_WORKERS", "4", 64);
         const auto queue_limit = positive_setting("DARA_DB_QUEUE_LIMIT", "16", 1024);

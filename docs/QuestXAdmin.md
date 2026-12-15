@@ -1,5 +1,7 @@
 # QuestXAdmin API
 
+Remote clients must use HTTPS through Apache. DaraApi accepts HTTP only on loopback.
+
 The five read endpoints accept GET requests with UTF-8 URL-encoded query parameters and no body.
 Access is controlled by the deployment network. Anyone who can reach the API can read
 disabled quests and staff metadata, publish new versions and toggle availability.
@@ -334,11 +336,11 @@ and preserves the quest's current enabled state.
 Send POST with `Content-Type: application/json`, no query string, and at most
 1 MiB of UTF-8 JSON. For validation and saving, use the complete `quest` from
 GetQuest. Include all nested settings and all collections, even empty ones.
-This example builds the request from an existing quest and validates it locally
+This example builds the request from an existing quest and validates it through Apache
 against the running API. Replace the ID with one in your database.
 
 ```bash
-base=http://127.0.0.1:8080/api/QuestXAdmin
+base=https://gameinfo.daraempire.com/api/QuestXAdmin
 curl -fsSG "$base/GetQuest" --data-urlencode 'questId=__TEST_J' |
   jq -e 'select(.success) | {expectedVersion:.quest.questVersion,changeComment:"Review",quest:.quest}' > quest-request.json
 curl -sS -H 'Content-Type: application/json' --data-binary @quest-request.json "$base/ValidateQuest"

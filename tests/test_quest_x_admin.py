@@ -259,7 +259,7 @@ def run(sock):
         port = listener.getsockname()[1]
     env = dict(os.environ, DARA_DB_URI='unix://' + str(sock), DARA_DB_NAME='test_quest_x_admin',
                DARA_DB_USER='qx_http', DARA_DB_PASSWORD=password, DARA_DB_WORKERS='2', DARA_QUEST_ADMIN_ACTOR='TestService',
-               DARA_API_HOST='127.0.0.1', DARA_API_PORT=str(port))
+               DARA_API_PORT=str(port))
     with process([sys.argv[1]], env=env) as server:
         for _ in range(100):
             if server.poll() is not None:
