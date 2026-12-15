@@ -25,6 +25,30 @@ struct QuestXAdminListItem {
     QuestXAdminMetadata metadata{};
 };
 
+struct QuestXAdminDependency {
+    std::string questId{};
+    std::uint32_t group{};
+    std::string type{};
+    std::int64_t amount{};
+};
+
+struct QuestXAdminTreeItem {
+    std::string questId{};
+    std::string questName{};
+    std::int32_t questLevel{};
+    std::optional<std::int32_t> questOrder{};
+    std::string questZoneId{};
+    std::string questGiver{};
+    std::string questCategory{};
+    std::uint32_t questVersion{};
+    bool isEnabled{};
+    std::vector<QuestXAdminDependency> dependencies{};
+};
+
+struct QuestXAdminTree {
+    std::vector<QuestXAdminTreeItem> quests{};
+};
+
 struct QuestXAdminPublication {
     std::uint32_t questVersion{};
     std::optional<std::string> publishedBy{};
@@ -78,6 +102,7 @@ struct QuestXAdminListResponse {
 struct GetQuest { std::string questId; };
 struct GetVersions { std::string questId; };
 struct GetVersion { std::string questId; int version; };
+struct GetQuestTree {};
 struct GetReferenceData {};
 struct QuestPayload {
     std::string json;
@@ -98,7 +123,7 @@ struct SaveResult {
     std::string modifiedBy, modifiedAt;
 };
 struct Issue { const char* code; const char* message; };
-using Query = std::variant<QuestXAdminListRequest, GetQuest, GetReferenceData, GetVersions, GetVersion,
+using Query = std::variant<QuestXAdminListRequest, GetQuest, GetQuestTree, GetReferenceData, GetVersions, GetVersion,
                            ValidateQuest, SaveQuest, SetEnabled>;
 
 struct Response {

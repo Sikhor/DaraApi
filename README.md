@@ -123,13 +123,13 @@ printf 'Authorization: Bearer %s\n' "$DARA_API_TOKEN" | curl -H @- -i http://127
 
 ## QuestXAdmin API
 
-The [QuestXAdmin contract](docs/QuestXAdmin.md) covers GET `GetQuests`, `GetQuest`,
+The [QuestXAdmin contract](docs/QuestXAdmin.md) covers GET `GetQuests`, `GetQuestTree`, `GetQuest`,
 `GetReferenceData`, `GetVersions` and `GetVersion` and POST `ValidateQuest`, `SaveQuest` and `SetEnabled` under
 `/api/QuestXAdmin/`.
 They require the signed `quest_admin` role. Set `DARA_QUEST_ADMIN_ACTOR` to a nonblank service label of up
 to 255 characters (default `DaraApi`) for audit records. All writers share this label.
 The MySQL account needs EXECUTE on
-`sp_QuestAdminList`, `sp_QuestAdminGet`, `sp_FactionGetAll`, `sp_QuestAdminValidate`,
+`sp_QuestAdminList`, `sp_QuestAdminGetTree`, `sp_QuestAdminGet`, `sp_FactionGetAll`, `sp_QuestAdminValidate`,
 `sp_QuestAdminSave`, `sp_QuestAdminSetEnabled`, `sp_QuestGetVersions`,
 `sp_QuestGetVersion` and `sp_QuestGetRewards`, plus SELECT on
 `Timeline`. The legacy quest endpoint keeps its existing permissions.

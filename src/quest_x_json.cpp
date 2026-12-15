@@ -20,6 +20,8 @@ void append(json_object*, const QuestXRewards&);
 void append(json_object*, const QuestXDefinition&);
 void append(json_object*, const QuestXAdminMetadata&);
 void append(json_object*, const QuestXAdminListItem&);
+void append(json_object*, const QuestXAdminDependency&);
+void append(json_object*, const QuestXAdminTreeItem&);
 void append(json_object*, const QuestXAdminPublication&);
 void append(json_object*, const QuestXAdminSnapshot&);
 void append(json_object*, const QuestXAdminQuest&);
@@ -266,6 +268,28 @@ void append(json_object* out, const QuestXAdminTimeline& value)
     put(out, "timeline", value.timeline);
 }
 
+void append(json_object* out, const QuestXAdminDependency& value)
+{
+    put(out, "questId", value.questId);
+    put(out, "group", value.group);
+    put(out, "type", value.type);
+    put(out, "amount", value.amount);
+}
+
+void append(json_object* out, const QuestXAdminTreeItem& value)
+{
+    put(out, "questId", value.questId);
+    put(out, "questName", value.questName);
+    put(out, "questLevel", value.questLevel);
+    put(out, "questOrder", value.questOrder);
+    put(out, "questZoneId", value.questZoneId);
+    put(out, "questGiver", value.questGiver);
+    put(out, "questCategory", value.questCategory);
+    put(out, "questVersion", value.questVersion);
+    put(out, "isEnabled", value.isEnabled);
+    put(out, "dependencies", value.dependencies);
+}
+
 void append(json_object* out, const QuestXAdminReferenceData& value)
 {
     using Strings = std::vector<std::string>;
@@ -316,6 +340,13 @@ Response serialize(const QuestXAdminListResponse& list)
     put(out.get(), "page", list.page);
     put(out.get(), "pageSize", list.pageSize);
     put(out.get(), "quests", list.quests);
+    return finish(out);
+}
+
+Response serialize(const QuestXAdminTree& tree)
+{
+    Json out(json_object_new_object(), json_object_put);
+    put(out.get(), "quests", tree.quests);
     return finish(out);
 }
 

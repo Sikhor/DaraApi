@@ -4,6 +4,7 @@ namespace sql { class Statement; }
 
 namespace quest_x {
 QuestXAdminListResponse read(sql::Statement&, const QuestXAdminListRequest&);
+QuestXAdminTree read(sql::Statement&, const GetQuestTree&);
 QuestXAdminHistory read(sql::Statement&, const GetVersions&);
 std::optional<QuestXAdminSnapshot> read(sql::Statement&, const GetVersion&);
 QuestXAdminQuest read(sql::Statement&, const GetQuest&);

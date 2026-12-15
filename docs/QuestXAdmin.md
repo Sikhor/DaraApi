@@ -2,8 +2,8 @@
 
 Remote clients must use HTTPS through Apache. DaraApi accepts HTTP only on loopback.
 
-The five read endpoints accept GET requests with UTF-8 URL-encoded query parameters and no body.
-All eight endpoints require `Authorization: Bearer <JWT>` with the signed
+The six read endpoints accept GET requests with UTF-8 URL-encoded query parameters and no body.
+All nine endpoints require `Authorization: Bearer <JWT>` with the signed
 `quest_admin` role and `dara-api` audience. See [token requirements](../README.md#bearer-tokens).
 Prefix paths below with `https://gameinfo.daraempire.com/api/v001/daraapi`.
 Missing or invalid credentials return HTTP 401 with `WWW-Authenticate: Bearer`.
@@ -54,6 +54,57 @@ The total counts all matches before pagination, including when the page is empty
   ]
 }
 ```
+
+## GET /api/QuestXAdmin/GetQuestTree
+
+Send a GET request with no query parameters or body. HTTP 200 returns the
+complete current catalog, including disabled quests. Each quest appears once.
+An empty catalog returns `{"success":true,"quests":[]}`. Filters and pagination
+parameters return HTTP 400 with `INVALID_QUERY_PARAMETERS`.
+
+```json
+{
+  "success": true,
+  "quests": [
+    {
+      "questId": "Q0001",
+      "questName": "Welcome to Dara",
+      "questLevel": 1,
+      "questOrder": 1,
+      "questZoneId": "Station",
+      "questGiver": "Commander",
+      "questCategory": "Story",
+      "questVersion": 1,
+      "isEnabled": true,
+      "dependencies": []
+    },
+    {
+      "questId": "Q0002",
+      "questName": "First Steps",
+      "questLevel": 2,
+      "questOrder": null,
+      "questZoneId": "Station",
+      "questGiver": "Engineer",
+      "questCategory": "Story",
+      "questVersion": 3,
+      "isEnabled": false,
+      "dependencies": [
+        {"questId": "Q0001", "group": 0, "type": "QuestCompleted", "amount": 1}
+      ]
+    }
+  ]
+}
+```
+
+Quests are ordered by level, then order (null last within each level), then ID.
+Build the tree locally by matching each dependency's `questId` to a catalog
+entry. Imported references may point to a missing quest. Independent quests
+have an empty `dependencies` array.
+
+Only enabled `QuestCompleted` rules appear here. Group zero represents the
+legacy `questReqId`. Entries within a group are alternatives. Read `amount`
+as a signed 64-bit integer without converting through floating point.
+Use GetQuest for the full set of rules when evaluating eligibility.
 
 ## GET /api/QuestXAdmin/GetQuest
 

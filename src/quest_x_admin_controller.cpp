@@ -70,15 +70,20 @@ bool positive(const std::string& text, int& number)
 Route route(std::string_view target, bool get)
 {
     auto path = target.substr(0, target.find('?'));
+    const bool tree = path == "/api/QuestXAdmin/GetQuestTree";
     const bool version = path == "/api/QuestXAdmin/GetVersion";
     const bool history = path == "/api/QuestXAdmin/GetVersions";
-    if (!version && !history && path != "/api/QuestXAdmin/GetQuest" && path != "/api/QuestXAdmin/GetQuests" &&
+    if (!tree && !version && !history && path != "/api/QuestXAdmin/GetQuest" && path != "/api/QuestXAdmin/GetQuests" &&
         path != "/api/QuestXAdmin/GetReferenceData") return std::monostate{};
     if (!get) return error(405, "METHOD_NOT_ALLOWED", "Use GET for this endpoint.");
 
     Params params;
     auto invalid = [] { return error(400, "INVALID_QUERY_PARAMETERS", "Invalid query parameters."); };
     if (path.size() < target.size() && !parse(target.substr(path.size() + 1), params)) return invalid();
+    if (tree) {
+        if (!params.empty()) return invalid();
+        return Query{GetQuestTree{}};
+    }
     if (path == "/api/QuestXAdmin/GetReferenceData") {
         if (!params.empty()) return invalid();
         return Query{GetReferenceData{}};

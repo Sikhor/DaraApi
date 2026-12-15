@@ -55,7 +55,7 @@ def check(port, sql):
         headers = {'Content-Type': media, **(extra or {})}
         if token:
             headers['Authorization'] = token
-        conn.request('POST' if body else 'GET', PREFIX + path if admin else path, body, headers)
+        conn.request('POST' if body is not None else 'GET', PREFIX + path if admin else path, body, headers)
         response = conn.getresponse()
         data = json.loads(response.read())
         assert response.status == status, (path, response.status, data)
@@ -75,7 +75,7 @@ def check(port, sql):
                     bearer(iat=now-300, exp=now-60), bearer(nbf=now+120), bearer(iat=now+90),
                     bearer(exp=None), bearer(characterName=''), bearer(roles='quest_admin')]:
         assert request('GetQuests', 401, token=invalid)['errorCode'] == 'UNAUTHORIZED'
-    for route in ['GetQuests', 'GetQuest', 'GetVersion', 'GetVersions', 'GetReferenceData',
+    for route in ['GetQuestTree', 'GetQuests', 'GetQuest', 'GetVersion', 'GetVersions', 'GetReferenceData',
                   'SaveQuest', 'SetEnabled', 'ValidateQuest']:
         body = '{}' if route in ['SaveQuest', 'SetEnabled', 'ValidateQuest'] else None
         assert request(route, 403, body, token=player)['errorCode'] == 'FORBIDDEN'
@@ -87,6 +87,18 @@ def check(port, sql):
         request('GetQuests?' + invalid, 400)
     request('GetQuest', 400)
     assert request('GetQuest?questId=missing', 404)['errorCode'] == 'QUEST_NOT_FOUND'
+    request('GetQuestTree', 401, token=None)
+    request('GetQuestTree', 401, token=bearer(key='wrong', roles=['quest_admin']))
+    request('GetQuestTree', 405, '{}')
+    for query in ['page=1', 'enabled=true', 'search=Repair']:
+        assert request('GetQuestTree?' + query, 400)['errorCode'] == 'INVALID_QUERY_PARAMETERS'
+    catalog = request('GetQuestTree')
+    assert set(catalog) == {'success', 'quests'}
+    assert len(catalog['quests']) == 2
+    disabled, = [item for item in catalog['quests'] if not item['isEnabled']]
+    assert disabled == dict(questId='__TEST_J', questName='Repair', questLevel=1, questOrder=1,
+                            questZoneId='Station', questGiver='Bob', questCategory='Story',
+                            questVersion=1, isEnabled=False, dependencies=[])
     listing = request('GetQuests')
     assert (listing['total'], listing['page'], listing['pageSize']) == (2, 1, 50)
     assert len(request('GetQuests?pageSize=1')['quests']) == 1
@@ -133,8 +145,9 @@ def check(port, sql):
     request('SaveQuest', 405)
     request('SaveQuest', 415, '{}', 'text/plain')
     request('ValidateQuest', 400, '{')
-    request('SaveQuest', 413, 'x' * (1024 * 1024 + 1))
-    request('/QuestGetOpen', 413, 'x' * 16385)
+    # Both limits are checked from headers. Avoid racing the server closing the socket.
+    for path, size in [('SaveQuest', 1024 * 1024 + 1), ('/QuestGetOpen', 16385)]:
+        request(path, 413, b'', extra={'Content-Length': str(size), 'Expect': '100-continue'})
     post('SetEnabled', {'questId': 'missing', 'isEnabled': False}, 404)
     post('SetEnabled', {'questId': 'Second', 'isEnabled': 1}, 400)
     post('SaveQuest', {'quest': q}, 400)
@@ -278,6 +291,30 @@ def check(port, sql):
     imported = request('GetVersions?questId=Second')['versions'][0]
     assert imported['publishedBy'] is None and imported['changeComment'] is None
     assert snapshot(imported['questVersion'], 'Second')['publishedBy'] is None
+
+    # Simulate imported prerequisites in the isolated database, including an unresolved ID.
+    sql("""SET @v=(SELECT QuestVersion FROM Quests WHERE QuestId='Second');
+        UPDATE QuestVersions SET QuestOrder=NULL WHERE QuestId='Second' AND QuestVersion=@v;
+        INSERT INTO QuestRequirements
+            (QuestId,QuestVersion,RequirementGroup,RequirementType,RequiredId,RequiredAmount,IsEnabled)
+        VALUES ('Second',@v,2,'QuestCompleted','TestWrite',9223372036854775807,1),
+               ('Second',@v,2,'QuestCompleted','Missing',3,1),
+               ('Second',@v,0,'QuestCompleted','__TEST_J',1,1),
+               ('Second',@v,3,'QuestCompleted','Disabled',1,0),
+               ('Second',@v,4,'QuestActive','Active',1,1),
+               ('Second',1,5,'QuestCompleted','Old',1,1)""")
+    nodes = request('GetQuestTree')['quests']
+    ids = [node['questId'] for node in nodes]
+    assert ids == sql("""SELECT QuestId FROM QuestAdminTreeQuests
+                         ORDER BY QuestLevel,QuestOrder IS NULL,QuestOrder,QuestId""").splitlines()
+    assert len(ids) == len(set(ids))
+    second = nodes[ids.index('Second')]
+    assert second['questVersion'] == imported['questVersion'] and second['questOrder'] is None
+    assert second['dependencies'] == [
+        dict(questId='__TEST_J', group=0, type='QuestCompleted', amount=1),
+        dict(questId='Missing', group=2, type='QuestCompleted', amount=3),
+        dict(questId='TestWrite', group=2, type='QuestCompleted', amount=9223372036854775807),
+    ]
     assert request('/ready') == {'status': 'ok'}
 
 

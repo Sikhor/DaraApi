@@ -33,6 +33,18 @@ int main()
                        "page=-1", "pageSize=0", "enabled=1", "page=1&page=2", "unknown=a"}) {
         check(std::get<Response>(route(std::string("/api/QuestXAdmin/GetQuests?") + param, true)).status == 400);
     }
+    const std::string treePath = "/api/QuestXAdmin/GetQuestTree";
+    check(std::holds_alternative<GetQuestTree>(std::get<Query>(route(treePath, true))));
+    check(std::get<Response>(route(treePath, false)).status == 405);
+    check(std::get<Response>(route(treePath + "?page=1", true)).status == 400);
+    QuestXAdminTree tree;
+    check(serialize(tree).body.find(R"("quests":[])") != std::string::npos);
+    auto& node = tree.quests.emplace_back();
+    node.dependencies.push_back({"Missing", 0, "QuestCompleted", INT64_MIN});
+    const auto treeJson = serialize(tree).body;
+    check(treeJson.find(R"("questOrder":null)") != std::string::npos);
+    check(treeJson.find(R"("amount":-9223372036854775808)") != std::string::npos);
+
     const std::string versionPath = "/api/QuestXAdmin/GetVersion?questId=Old%20Quest";
     auto version = std::get<GetVersion>(std::get<Query>(route(versionPath + "&version=2", true)));
     check(version.questId == "Old Quest" && version.version == 2);

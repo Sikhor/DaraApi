@@ -7,6 +7,7 @@
 #include <cppconn/resultset.h>
 #include <memory>
 #include <stdexcept>
+#include <unordered_map>
 
 namespace quest_x {
 namespace {
@@ -325,6 +326,38 @@ QuestXAdminListResponse read(sql::Statement& statement, const QuestXAdminListReq
     statement.executeUpdate("SET @qx_search=NULL,@qx_zone=NULL,@qx_giver=NULL,@qx_category=NULL,"
                             "@qx_enabled=NULL,@qx_page=NULL,@qx_size=NULL");
     return list;
+}
+
+QuestXAdminTree read(sql::Statement& statement, const GetQuestTree&)
+{
+    QuestXAdminTree tree;
+    // The catalog and dependency result sets have different sort orders.
+    std::unordered_map<std::string, std::size_t> positions;
+    results(statement, "CALL sp_QuestAdminGetTree()", [&](sql::ResultSet& row) {
+        while (row.next()) {
+            auto& quest = tree.quests.emplace_back();
+            quest.questId = stringValue(row, "QuestId");
+            if (!positions.emplace(quest.questId, tree.quests.size() - 1).second)
+                throw std::runtime_error("Duplicate quest in tree catalog");
+            quest.questName = stringValue(row, "QuestName");
+            quest.questLevel = row.getInt("QuestLevel");
+            if (!row.isNull("QuestOrder")) quest.questOrder = row.getInt("QuestOrder");
+            quest.questZoneId = stringValue(row, "QuestZoneId");
+            quest.questGiver = stringValue(row, "QuestGiver");
+            quest.questCategory = stringValue(row, "QuestCategory");
+            quest.questVersion = row.getUInt("QuestVersion");
+            quest.isEnabled = row.getBoolean("IsEnabled");
+        }
+    }, [&](sql::ResultSet& row) {
+        while (row.next()) {
+            auto& quest = tree.quests.at(positions.at(stringValue(row, "QuestId")));
+            quest.dependencies.push_back({stringValue(row, "RequiredQuestId"),
+                                          row.getUInt("RequirementGroup"),
+                                          stringValue(row, "RequirementType"),
+                                          row.getInt64("RequiredAmount")});
+        }
+    });
+    return tree;
 }
 
 QuestXAdminQuest read(sql::Statement& statement, const GetQuest& query)
