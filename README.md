@@ -121,15 +121,25 @@ printf 'Authorization: Bearer %s\n' "$DARA_API_TOKEN" | curl -H @- -i http://127
   -H 'Content-Type: application/json' --data '{"charName":"ExampleCharacter"}'
 ```
 
+## Mob catalog administration
+
+[POST /api/QuestXAdmin/AdminSyncMobCatalog](docs/MobCatalog.md) imports a complete Unreal snapshot over HTTPS.
+It requires the existing `quest_admin` JWT role and a compatible MySQL procedure.
+
+[Loot system status and refresh](docs/QuestXAdmin.md#loot-system-status-and-refresh)
+use GET `GetLootSystemStatus` and POST `AdminRefreshLootSystem` under `/api/QuestXAdmin/`.
+Both require `quest_admin` and EXECUTE on the corresponding `sp_GetLootSystemStatus`
+and `sp_RefreshLootSystem` procedures. Check status before retrying an uncertain refresh.
+
 ## QuestXAdmin API
 
 The [QuestXAdmin contract](docs/QuestXAdmin.md) covers GET `GetQuests`, `GetQuestTree`, `GetQuest`,
-`GetReferenceData`, `GetVersions` and `GetVersion` and POST `ValidateQuest`, `SaveQuest` and `SetEnabled` under
+`GetReferenceData`, [GetMobLootOverview](docs/QuestXAdmin.md#get-apiquestxadmingetmoblootoverview), `GetVersions` and `GetVersion` and POST `ValidateQuest`, `SaveQuest` and `SetEnabled` under
 `/api/QuestXAdmin/`.
 They require the signed `quest_admin` role. Set `DARA_QUEST_ADMIN_ACTOR` to a nonblank service label of up
-to 255 characters (default `DaraApi`) for audit records. All writers share this label.
+to 255 characters (default `DaraApi`) for audit records. Quest writers share this label.
 The MySQL account needs EXECUTE on
-`sp_QuestAdminList`, `sp_QuestAdminGetTree`, `sp_QuestAdminGet`, `sp_FactionGetAll`, `sp_QuestAdminValidate`,
+`sp_QuestAdminList`, `sp_QuestAdminGetTree`, `sp_QuestAdminGet`, `sp_FactionGetAll`, `sp_GetMobLootOverview`, `sp_QuestAdminValidate`,
 `sp_QuestAdminSave`, `sp_QuestAdminSetEnabled`, `sp_QuestGetVersions`,
 `sp_QuestGetVersion` and `sp_QuestGetRewards`, plus SELECT on
 `Timeline`. The legacy quest endpoint keeps its existing permissions.
@@ -138,9 +148,16 @@ Run unit tests after `make build` with `ctest --test-dir build --output-on-failu
 For HTTP integration tests, run `python3 tests/test_quest_x_admin.py build/DaraApi`
 as a non-root user with MySQL 8 server and client tools on PATH. The script starts
 its own socket-only MySQL instance in a temporary directory, loads both SQL
-modules and a fixture, and runs the API on loopback. It ignores the game's database
+modules and test fixtures, and runs the API on loopback. It ignores the game's database
 settings. To include this suite in CTest, configure CMake with
 `-DQUEST_X_ADMIN_INTEGRATION=ON`.
+
+## Check the mob catalog database account
+
+Run `make CheckMobGrants` to print the MySQL login, effective account, selected
+database, active roles and grants using the server's local configuration.
+This read-only command exits without starting a server. Keep the report private.
+See [required privileges](docs/MobCatalog.md#check-the-mysql-account).
 
 ## One-off MySQL test
 

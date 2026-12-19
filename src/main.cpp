@@ -1,4 +1,5 @@
 #include "auth.h"
+#include "mob_catalog.h"
 #include "quest.h"
 #include "quest_x_admin_controller.h"
 #include "quest_x_admin_service.h"
@@ -210,6 +211,58 @@ public:
         }
     }
 
+    template<quest_x::LootOperation operation>
+    bool loot_system(std::chrono::steady_clock::time_point deadline, quest_x::Response& response) const
+    {
+        constexpr bool refresh = operation == quest_x::LootOperation::refresh;
+        // A distinct run_statement specialization keeps each read timeout on
+        // its own worker connection, including when alternating with gameplay.
+        return run_statement(refresh ? "loot refresh" : "loot status", [&](sql::Statement& statement) {
+            if (std::chrono::steady_clock::now() >= deadline) {
+                response = quest_x::lootSystemFailure(operation, 504);
+                return false;
+            }
+            response = quest_x::executeLootSystem(statement, operation);
+            return true;
+        }, &response, nullptr, operation);
+    }
+
+    bool sync_mobs(const std::string& body, unsigned limit, mob::Result& result) const
+    {
+        return run_statement("mob catalog", [&](sql::Statement& statement) {
+            mob::synchronize(statement, body, limit, result);
+            return true;
+        }, nullptr, &result);
+    }
+
+    bool check_mob_grants(std::string& body) const
+    {
+        return run_statement("mob grants", [&](sql::Statement& statement) {
+            std::ostringstream json;
+            json << R"({"configuredDatabase":)";
+            json_string(json, required_environment("DARA_DB_NAME"));
+            {
+                std::unique_ptr<sql::ResultSet> identity(statement.executeQuery(
+                    "SELECT DATABASE() AS selectedDatabase, USER() AS loginIdentity, "
+                    "CURRENT_USER() AS effectiveAccount, CURRENT_ROLE() AS activeRoles"));
+                json << R"(,"session":)";
+                if (write_rows(json, *identity) != 1) return false;
+            }
+            std::unique_ptr<sql::ResultSet> grants(statement.executeQuery("SHOW GRANTS"));
+            json << R"(,"grants":[)";
+            bool first = true;
+            while (grants->next()) {
+                if (!first) json << ',';
+                json << "\n  ";
+                json_string(json, grants->getString(1).asStdString());
+                first = false;
+            }
+            json << "\n]}";
+            body = json.str();
+            return true;
+        });
+    }
+
     bool latest_loot(std::string& body) const
     {
         return query("latest loot",
@@ -276,7 +329,9 @@ private:
     };
 
     template <typename Run>
-    bool run_statement(const char* operation, Run run, quest_x::Response* admin_response = nullptr) const
+    bool run_statement(const char* operation, Run run, quest_x::Response* admin_response = nullptr,
+                       mob::Result* mobs = nullptr,
+                       std::optional<quest_x::LootOperation> loot = std::nullopt) const
     {
         const auto started = std::chrono::steady_clock::now();
         const auto elapsed = [started] {
@@ -290,6 +345,8 @@ private:
             if (!worker.connection) {
                 log(false, "MySQL ", operation, " connecting");
                 auto options = options_;
+                if (loot) options["OPT_READ_TIMEOUT"] =
+                    *loot == quest_x::LootOperation::refresh ? 30 : 15;
                 worker.connection.reset(driver_.connect(options));
                 log(false, "MySQL ", operation, " connected in ", elapsed(), " ms");
             }
@@ -307,9 +364,15 @@ private:
                 success ? " completed in " : " returned an unexpected result after ",
                 elapsed(), " ms total");
             return success;
+        } catch (const mob::CatalogError& error) {
+            // CatalogError contains only controlled diagnostics and sanitized labels.
+            log(true, "MySQL mob catalog: ", error.what());
+            return false;
         } catch (const sql::SQLException& error) {
+            if (mobs) mobs->response = mob::databaseError(error);
             if (admin_response) {
-                *admin_response = quest_x::databaseError(error);
+                *admin_response = loot && phase == std::string_view("query")
+                    ? quest_x::lootSystemError(*loot, error) : quest_x::databaseError(error);
             }
             log(true, "MySQL ", operation, ' ', phase, " failed after ", elapsed(),
                 " ms (code ", error.getErrorCode(), ", SQLSTATE ", error.getSQLState(),
@@ -428,13 +491,20 @@ Response handle_request(const Request& request, Readiness readiness)
                          status == http::status::method_not_allowed ? "GET, HEAD" : nullptr);
 }
 
+constexpr auto mob_path = "/api/QuestXAdmin/AdminSyncMobCatalog";
+constexpr unsigned default_body_limit = 1024 * 1024;
+struct MobLimits {
+    unsigned bytes = positive_setting("DARA_MOB_MAX_MIB", "10", 64) * default_body_limit;
+    unsigned rows = positive_setting("DARA_MOB_MAX_ROWS", "10000", 65535);
+};
+
 class Session : public std::enable_shared_from_this<Session> {
 public:
-    Session(tcp::socket socket, DatabaseWorkers& database, const auth::Verifier& verifier)
-        : stream_(std::move(socket)), database_(database), verifier_(verifier)
+    Session(tcp::socket socket, DatabaseWorkers& database, const auth::Verifier& verifier, MobLimits limits)
+        : stream_(std::move(socket)), database_(database), verifier_(verifier), limits_(limits)
     {
         parser_.header_limit(8192);
-        parser_.body_limit(1024 * 1024);
+        parser_.body_limit(limits_.bytes);
     }
 
     void run()
@@ -444,6 +514,8 @@ public:
             [self = shared_from_this()](beast::error_code error, std::size_t) {
                 if (!error) {
                     self->respond();
+                } else if (error == http::error::body_limit && request_path(self->parser_.get()) == mob_path) {
+                    if (self->authorize(true)) self->mob_too_large();
                 } else if (error == http::error::body_limit && self->admin_write_path()) {
                     self->admin_too_large();
                 } else if (error == http::error::body_limit &&
@@ -464,6 +536,10 @@ private:
             forbidden ? "Quest administrator access required." : "A valid bearer token is required.").body
             : std::string(forbidden ? R"({"error":"forbidden"})" : R"({"error":"unauthorized"})");
         const auto& request = parser_.get();
+        if (request_path(request) == mob_path) {
+            write_mobs({{static_cast<unsigned>(status), body}});
+            return;
+        }
         auto response = json_response(request, admin ? "/api/QuestXAdmin/" : request_path(request),
                                       status, body);
         if (!forbidden) response.set(http::field::www_authenticate, "Bearer");
@@ -488,6 +564,17 @@ private:
     {
         const auto& request = parser_.get();
         const auto path = request_path(request);
+        if (path == mob_path) {
+            if (authorize(true)) read_mobs();
+            return;
+        }
+        parser_.body_limit(default_body_limit);
+        if (parser_.content_length().value_or(0) > default_body_limit) {
+            if (admin_write_path()) admin_too_large();
+            else if (path == "/QuestGetOpen")
+                write_quest(http::status::payload_too_large, R"({"error":"payload_too_large"})");
+            return;
+        }
         const bool is_admin = path.starts_with("/api/QuestXAdmin/");
         if ((is_admin || path == "/QuestGetOpen") && !authorize(is_admin)) return;
 
@@ -500,6 +587,10 @@ private:
         if (admin_write_path()) {
             if (request.method() != http::verb::post) {
                 write_admin(quest_x::error(405, "METHOD_NOT_ALLOWED", "Use POST for this endpoint."));
+            } else if (path == quest_x::refreshPath &&
+                       (request.count("X-Forwarded-Proto") != 1 ||
+                        !beast::iequals(request["X-Forwarded-Proto"], "https"))) {
+                write_admin(quest_x::error(403, "HTTPS_REQUIRED", "Use HTTPS."));
             } else if (!beast::iequals(request[http::field::content_type].substr(
                            0, request[http::field::content_type].find(';')), "application/json")) {
                 write_admin(quest_x::error(415, "UNSUPPORTED_MEDIA_TYPE", "Use application/json."));
@@ -550,6 +641,75 @@ private:
         write_response(Readiness::available);
     }
 
+    void write_mobs(mob::Result result)
+    {
+        auto& reply = result.response;
+        if (!reply.status) reply = quest_x::error(500, "IMPORT_FAILED", "Could not confirm the catalog import.");
+        std::ostringstream actor;
+        json_string(actor, identity_ ? identity_->character : "");
+        log(reply.status >= 500, "Mob catalog actor=", actor.str(), " status=", reply.status,
+            " count=", result.count, " batch=", result.batch, " duration_ms=",
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - started_).count());
+        auto response = json_response(parser_.get(), mob_path, static_cast<http::status>(reply.status),
+                                      reply.body, reply.status == 405 ? "POST" : nullptr);
+        if (reply.status == 401) response.set(http::field::www_authenticate, "Bearer");
+        response.set(http::field::cache_control, "no-store");
+        write(std::move(response));
+    }
+
+    void mob_too_large()
+    {
+        write_mobs({quest_x::error(413, "PAYLOAD_TOO_LARGE", "The catalog exceeds the body limit.")});
+    }
+
+    void read_mobs()
+    {
+        const auto& request = parser_.get();
+        auto media = request[http::field::content_type];
+        auto separator = media.find(';');
+        auto charset = separator == media.npos ? beast::string_view{} :
+            media.substr(separator + 1);
+        while (!charset.empty() && (charset.front() == ' ' || charset.front() == '\t')) charset.remove_prefix(1);
+        if (request.count("X-Forwarded-Proto") != 1 ||
+                   !beast::iequals(request["X-Forwarded-Proto"], "https")) {
+            write_mobs({quest_x::error(403, "HTTPS_REQUIRED", "Use HTTPS.")});
+        } else if (request.method() != http::verb::post) {
+            write_mobs({quest_x::error(405, "METHOD_NOT_ALLOWED", "Use POST for this endpoint.")});
+        } else if (request.target() != mob_path) {
+            write_mobs({quest_x::error(400, "INVALID_REQUEST", "Use the JSON request body.")});
+        } else if (request.count(http::field::content_type) != 1 ||
+                   !beast::iequals(media.substr(0, separator), "application/json") ||
+                   (!charset.empty() && !beast::iequals(charset, "charset=utf-8") &&
+                    !beast::iequals(charset, "charset=\"utf-8\""))) {
+            write_mobs({quest_x::error(415, "UNSUPPORTED_MEDIA_TYPE", "Use UTF-8 application/json.")});
+        } else if (parser_.is_done()) {
+            submit_mobs();
+        } else {
+            stream_.expires_after(std::chrono::seconds(30));
+            http::async_read(stream_, buffer_, parser_,
+                [self = shared_from_this()](beast::error_code ec, std::size_t) {
+                    if (!ec) self->submit_mobs();
+                    else if (ec == http::error::body_limit) self->mob_too_large();
+                    else self->write_mobs({quest_x::error(400, "INVALID_REQUEST", "Invalid request body.")});
+                });
+        }
+    }
+
+    void submit_mobs()
+    {
+        if (!database_.submit<mob::Result>(
+                [body = std::move(parser_.get().body()), limit = limits_.rows]
+                (const Database& database, mob::Result& result) {
+                    return database.sync_mobs(body, limit, result);
+                },
+                [self = shared_from_this()](bool, mob::Result result) {
+                    self->write_mobs(std::move(result));
+                })) {
+            write_mobs({quest_x::error(503, "DATABASE_BUSY", "Database busy.")});
+        }
+    }
+
     bool admin_write_path() const
     {
         const auto path = request_path(parser_.get());
@@ -568,13 +728,56 @@ private:
         submit_admin(quest_x::parseWrite({path.data(), path.size()}, request.body()));
     }
 
+    void submit_loot_system(quest_x::LootOperation operation)
+    {
+        using Operation = quest_x::LootOperation;
+        const bool refresh = operation == Operation::refresh;
+        // Include queue time and leave room for Unreal's 35s / 20s client timeouts.
+        const auto deadline = started_ + std::chrono::seconds(refresh ? 32 : 17);
+        auto timer = std::make_shared<net::steady_timer>(stream_.get_executor(), deadline);
+        auto self = shared_from_this();
+        if (!database_.submit<quest_x::Response>(
+                [operation, deadline](const Database& database, quest_x::Response& result) {
+                    if (std::chrono::steady_clock::now() >= deadline) {
+                        result = quest_x::lootSystemFailure(operation, 504);
+                        return false;
+                    }
+                    return operation == Operation::refresh
+                        ? database.loot_system<Operation::refresh>(deadline, result)
+                        : database.loot_system<Operation::status>(deadline, result);
+                },
+                [self, timer, operation](bool, quest_x::Response result) {
+                    timer->cancel();
+                    if (self->loot_replied_) return;
+                    self->loot_replied_ = true;
+                    if (!result.status) result = quest_x::lootSystemFailure(operation, 500);
+                    self->write_admin(result);
+                })) {
+            write_admin(quest_x::error(503, "DATABASE_BUSY", "Database busy."));
+            return;
+        }
+        // Both callbacks run on the HTTP event loop. A late CALL may still
+        // commit, so never retry it or send a second response.
+        timer->async_wait([self, operation](beast::error_code ec) {
+            if (ec || self->loot_replied_) return;
+            self->loot_replied_ = true;
+            self->write_admin(quest_x::lootSystemFailure(operation, 504));
+        });
+    }
+
     void submit_admin(quest_x::Route admin)
     {
         if (auto* response = std::get_if<quest_x::Response>(&admin)) {
             write_admin(*response);
             return;
         }
+        if (auto* operation = std::get_if<quest_x::LootOperation>(&admin)) {
+            submit_loot_system(*operation);
+            return;
+        }
         if (auto* query = std::get_if<quest_x::Query>(&admin)) {
+            if (auto* loot = std::get_if<quest_x::GetMobLootOverview>(query))
+                loot_id_ = loot->mobId;
             if (!database_.submit<quest_x::Response>(
                     [query = std::move(*query)](const Database& database, quest_x::Response& result) {
                         return database.admin(query, result);
@@ -639,6 +842,31 @@ private:
     void write_admin(const quest_x::Response& result)
     {
         const auto& request = parser_.get();
+        const auto path = request_path(request);
+        if (path == quest_x::statusPath || path == quest_x::refreshPath) {
+            std::ostringstream actor;
+            json_string(actor, identity_ ? identity_->character : "");
+            log(result.status >= 500, path == quest_x::refreshPath ? "Loot refresh" : "Loot status",
+                " actor=", actor.str(), " status=", result.status, " duration_ms=",
+                std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - started_).count());
+        }
+        if (loot_id_) {
+            std::ostringstream audit;
+            audit << "Mob loot overview actor=";
+            json_string(audit, identity_->character);
+            audit << " mobId=";
+            json_string(audit, *loot_id_);
+            audit << " status=" << result.status;
+            if (result.lootLog) {
+                audit << " overviewStatus=";
+                json_string(audit, result.lootLog->overviewStatus);
+                audit << " items=" << result.lootLog->items;
+            }
+            log(result.status >= 500, audit.str(), " duration_ms=",
+                std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - started_).count());
+        }
         auto response = json_response(request, request_path(request), static_cast<http::status>(result.status),
                                       result.body, result.status == 405 ? (admin_write_path() ? "POST" : "GET") : nullptr);
         response.set(http::field::cache_control, "no-store");
@@ -676,19 +904,23 @@ private:
     DatabaseWorkers& database_;
     const auth::Verifier& verifier_;
     std::optional<auth::Identity> identity_;
+    bool loot_replied_ = false;
+    std::optional<std::string> loot_id_;
+    MobLimits limits_;
+    std::chrono::steady_clock::time_point started_ = std::chrono::steady_clock::now();
 };
 
-void accept_connections(tcp::acceptor& acceptor, DatabaseWorkers& database, const auth::Verifier& verifier)
+void accept_connections(tcp::acceptor& acceptor, DatabaseWorkers& database, const auth::Verifier& verifier, MobLimits limits)
 {
-    acceptor.async_accept([&acceptor, &database, &verifier](beast::error_code error, tcp::socket socket) {
+    acceptor.async_accept([&acceptor, &database, &verifier, limits](beast::error_code error, tcp::socket socket) {
         if (!error) {
-            std::make_shared<Session>(std::move(socket), database, verifier)->run();
+            std::make_shared<Session>(std::move(socket), database, verifier, limits)->run();
         } else if (error == net::error::operation_aborted) {
             return;
         } else {
             throw boost::system::system_error(error);
         }
-        accept_connections(acceptor, database, verifier);
+        accept_connections(acceptor, database, verifier, limits);
     });
 }
 } // namespace
@@ -696,8 +928,9 @@ void accept_connections(tcp::acceptor& acceptor, DatabaseWorkers& database, cons
 int main(int argc, char* argv[])
 {
     const std::string_view command = argc == 2 ? argv[1] : "";
-    if (argc > 2 || (argc == 2 && command != "Test1" && command != "Test2")) {
-        log(true, "Usage: DaraApi [Test1|Test2]");
+    if (argc > 2 || (argc == 2 && command != "Test1" && command != "Test2" &&
+                                 command != "CheckMobGrants")) {
+        log(true, "Usage: DaraApi [Test1|Test2|CheckMobGrants]");
         return EXIT_FAILURE;
     }
     try {
@@ -705,7 +938,8 @@ int main(int argc, char* argv[])
         if (argc == 2) {
             std::string rows;
             const bool success = command == "Test1" ? database.latest_loot(rows) :
-                                 database.harvest_leaders(rows);
+                                 command == "Test2" ? database.harvest_leaders(rows) :
+                                 database.check_mob_grants(rows);
             if (!success) {
                 return EXIT_FAILURE;
             }
@@ -731,7 +965,7 @@ int main(int argc, char* argv[])
 
         log(false, "DaraApi listening on ", acceptor.local_endpoint(), " with ", workers,
             " database worker(s) and ", queue_limit, " waiting slot(s)");
-        accept_connections(acceptor, database_workers, verifier);
+        accept_connections(acceptor, database_workers, verifier, MobLimits{});
         context.run();
     } catch (const std::exception& error) {
         log(true, "DaraApi: ", error.what());

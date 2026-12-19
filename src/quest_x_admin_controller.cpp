@@ -4,6 +4,7 @@
 #include <cstring>
 #include "quest_x_json.h"
 #include <boost/locale/utf.hpp>
+#include <boost/spirit/home/support/char_encoding/unicode/query.hpp>
 #include <charconv>
 #include <map>
 
@@ -70,16 +71,33 @@ bool positive(const std::string& text, int& number)
 Route route(std::string_view target, bool get)
 {
     auto path = target.substr(0, target.find('?'));
+    if (path == statusPath) {
+        if (!get) return error(405, "METHOD_NOT_ALLOWED", "Use GET for this endpoint.");
+        if (target != path) return error(400, "INVALID_QUERY_PARAMETERS", "No parameters expected.");
+        return LootOperation::status;
+    }
+    const bool loot = path == "/api/QuestXAdmin/GetMobLootOverview";
     const bool tree = path == "/api/QuestXAdmin/GetQuestTree";
     const bool version = path == "/api/QuestXAdmin/GetVersion";
     const bool history = path == "/api/QuestXAdmin/GetVersions";
-    if (!tree && !version && !history && path != "/api/QuestXAdmin/GetQuest" && path != "/api/QuestXAdmin/GetQuests" &&
-        path != "/api/QuestXAdmin/GetReferenceData") return std::monostate{};
+    if (!loot && !tree && !version && !history && path != "/api/QuestXAdmin/GetQuest" &&
+        path != "/api/QuestXAdmin/GetQuests" && path != "/api/QuestXAdmin/GetReferenceData") return std::monostate{};
     if (!get) return error(405, "METHOD_NOT_ALLOWED", "Use GET for this endpoint.");
 
     Params params;
     auto invalid = [] { return error(400, "INVALID_QUERY_PARAMETERS", "Invalid query parameters."); };
     if (path.size() < target.size() && !parse(target.substr(path.size() + 1), params)) return invalid();
+    if (loot) {
+        auto id = params.find("mobId");
+        if (id == params.end() || params.size() != 1) return invalid();
+        const auto& text = id->second;
+        // parse() already validated UTF-8 and the 255-character limit.
+        for (auto it = text.begin(); it != text.end();) {
+            auto cp = boost::locale::utf::utf_traits<char>::decode(it, text.end());
+            if (!boost::spirit::ucd::is_white_space(cp)) return Query{GetMobLootOverview{text}};
+        }
+        return invalid();
+    }
     if (tree) {
         if (!params.empty()) return invalid();
         return Query{GetQuestTree{}};
@@ -122,7 +140,7 @@ Route route(std::string_view target, bool get)
 
 bool writePath(std::string_view path)
 {
-    return path == "/api/QuestXAdmin/SaveQuest" || path == "/api/QuestXAdmin/ValidateQuest" ||
+    return path == refreshPath || path == "/api/QuestXAdmin/SaveQuest" || path == "/api/QuestXAdmin/ValidateQuest" ||
            path == "/api/QuestXAdmin/SetEnabled";
 }
 
@@ -157,6 +175,11 @@ Route parseWrite(std::string_view path, const std::string& body)
         !json_object_is_type(root.get(), json_type_object))
         return error(400, "INVALID_REQUEST", "Expected a JSON object.");
 
+    if (path == refreshPath) {
+        if (json_object_object_length(root.get()) != 0)
+            return error(400, "INVALID_REQUEST", "Expected an empty JSON object.");
+        return LootOperation::refresh;
+    }
     if (path == "/api/QuestXAdmin/SetEnabled") {
         auto* id = json_object_object_get(root.get(), "questId");
         auto* flag = json_object_object_get(root.get(), "isEnabled");

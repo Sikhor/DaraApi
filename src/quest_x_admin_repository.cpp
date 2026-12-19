@@ -1,5 +1,8 @@
 #include "quest_x_admin_repository.h"
 #include <array>
+#include <algorithm>
+#include <cppconn/resultset_metadata.h>
+#include <charconv>
 #include <functional>
 #include <cppconn/connection.h>
 #include <cppconn/datatype.h>
@@ -214,6 +217,7 @@ QuestXAdminListItem readAdminListItem(sql::ResultSet& row)
     value.questVersion = row.getUInt("QuestVersion");
     value.questDevStatus = stringValue(row, "QuestDevStatus");
     value.stepCount = row.getInt64("StepCount");
+    value.questType = stringValue(row, "QuestType");
     value.metadata = readAdminMetadata(row);
     return value;
 }
@@ -347,6 +351,7 @@ QuestXAdminTree read(sql::Statement& statement, const GetQuestTree&)
             quest.questCategory = stringValue(row, "QuestCategory");
             quest.questVersion = row.getUInt("QuestVersion");
             quest.isEnabled = row.getBoolean("IsEnabled");
+            quest.questType = stringValue(row, "QuestType");
         }
     }, [&](sql::ResultSet& row) {
         while (row.next()) {
@@ -436,6 +441,144 @@ std::optional<QuestXAdminSnapshot> read(sql::Statement& statement, const GetVers
     statement.executeUpdate("SET @qx_id=NULL,@qx_version=NULL");
     if (!found) return std::nullopt;
     return snapshot;
+}
+
+namespace {
+std::optional<std::string> lootText(sql::ResultSet& row, const char* name)
+{
+    if (row.isNull(name)) return std::nullopt;
+    return row.getString(name).asStdString();
+}
+
+std::optional<std::int64_t> lootInteger(sql::ResultSet& row, const char* name)
+{
+    auto text = lootText(row, name);
+    if (!text) return std::nullopt;
+    std::int64_t value;
+    auto end = text->data() + text->size();
+    auto parsed = std::from_chars(text->data(), end, value);
+    if (parsed.ec != std::errc{} || parsed.ptr != end)
+        throw std::runtime_error("Invalid loot integer");
+    return value;
+}
+
+std::optional<bool> lootFlag(sql::ResultSet& row, const char* name)
+{
+    auto value = lootInteger(row, name);
+    if (!value) return std::nullopt;
+    if (*value != 0 && *value != 1) throw std::runtime_error("Invalid loot flag");
+    return *value == 1;
+}
+
+std::optional<LootDecimal> lootDecimal(sql::ResultSet& row, const char* name)
+{
+    auto text = lootText(row, name);
+    if (!text) return std::nullopt;
+    return LootDecimal{std::move(*text)};
+}
+} // namespace
+
+LootSystemStatus callLootSystem(sql::Statement& statement, LootOperation operation)
+{
+    // One CALL only. The refresh procedure owns its lock and transaction.
+    constexpr std::array<const char*, 9> fields{
+        "CatalogChanged", "ProfilesChanged", "ItemsChanged", "RefreshRequired",
+        "RunId", "IssueCount", "ActiveMobs", "ReadyMobs", "PoolEntries"};
+    std::array<std::string, fields.size()> values;
+    unsigned statusRows = 0;
+    bool malformed = false;
+    bool rows = statement.execute(operation == LootOperation::refresh
+        ? "CALL sp_RefreshLootSystem()" : "CALL sp_GetLootSystemStatus()");
+    while (rows || statement.getUpdateCount() != static_cast<std::uint64_t>(-1)) {
+        if (rows) {
+            std::unique_ptr<sql::ResultSet> set(statement.getResultSet());
+            auto* metadata = set->getMetaData();
+            std::array<unsigned, fields.size()> columns{};
+            unsigned found = 0;
+            for (unsigned col = 1; col <= metadata->getColumnCount(); ++col) {
+                auto label = metadata->getColumnLabel(col).asStdString();
+                auto field = std::find(fields.begin(), fields.end(), label);
+                if (field == fields.end()) continue;
+                auto& index = columns[field - fields.begin()];
+                if (index) malformed = true;
+                index = col;
+                ++found;
+            }
+            // Drain auxiliary results as well as invalid or duplicate status rows.
+            if (found && found != fields.size()) malformed = true;
+            while (set->next()) {
+                if (malformed || !found) continue;
+                if (++statusRows != 1) {
+                    malformed = true;
+                    continue;
+                }
+                for (std::size_t i = 0; i < columns.size(); ++i) {
+                    if (!set->isNull(columns[i])) values[i] = set->getString(columns[i]).asStdString();
+                }
+            }
+        }
+        rows = statement.getMoreResults();
+    }
+    if (malformed || statusRows != 1) throw std::runtime_error("Invalid loot status result");
+
+    std::array<std::int64_t, fields.size()> numbers{};
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        const auto& text = values[i];
+        const auto end = text.data() + text.size();
+        auto parsed = std::from_chars(text.data(), end, numbers[i]);
+        if (parsed.ec != std::errc{} || parsed.ptr != end || numbers[i] < 0 ||
+            (i < 4 && numbers[i] > 1))
+            throw std::runtime_error("Invalid loot status value");
+    }
+    return {numbers[0] != 0, numbers[1] != 0, numbers[2] != 0, numbers[3] != 0,
+            numbers[4], numbers[5], numbers[6], numbers[7], numbers[8]};
+}
+
+MobLootOverview read(sql::Statement& statement, const GetMobLootOverview& request)
+{
+    // Use the same prepared binding and multi-result handling as the quest reads.
+    std::unique_ptr<sql::PreparedStatement> bind(
+        statement.getConnection()->prepareStatement("SET @qx_mob_id=?"));
+    bind->setString(1, request.mobId);
+    bind->executeUpdate();
+    MobLootOverview data;
+    results(statement, "CALL sp_GetMobLootOverview(@qx_mob_id)", [&](sql::ResultSet& row) {
+        requireRow(row);
+        // Check the item columns even when MySQL only returned a status row.
+        for (auto name : {"ItemId", "ItemName", "ItemType", "Quality", "Distribution",
+                          "DropChance", "ProbabilityMethod", "MinAmount", "MaxAmount",
+                          "Weight", "IsGuaranteed"})
+            if (!row.findColumn(name)) throw std::runtime_error("Missing loot column");
+        data.mobId = stringValue(row, "MobId");
+        data.mobName = lootText(row, "MobName");
+        data.mobLevel = lootInteger(row, "MobLevel");
+        data.difficulty = lootText(row, "Difficulty");
+        data.profileCode = lootText(row, "ProfileCode");
+        data.overviewStatus = stringValue(row, "OverviewStatus");
+        data.resolutionStatus = lootText(row, "ResolutionStatus");
+        data.hasZoneAliases = lootFlag(row, "HasZoneAliases");
+        data.configuredEquipmentChance = lootDecimal(row, "ConfiguredEquipmentChance");
+        data.configuredDropCount = lootInteger(row, "ConfiguredDropCount");
+        data.configuredResourceChance = lootDecimal(row, "ConfiguredResourceChance");
+        if (data.mobId.empty() || data.overviewStatus.empty())
+            throw std::runtime_error("Missing mob overview identity or status");
+        do {
+            if (stringValue(row, "MobId") != data.mobId ||
+                stringValue(row, "OverviewStatus") != data.overviewStatus)
+                throw std::runtime_error("Inconsistent mob overview");
+            if (row.isNull("ItemId")) continue;
+            auto guaranteed = lootFlag(row, "IsGuaranteed");
+            if (!guaranteed) throw std::runtime_error("Missing loot flag");
+            data.items.push_back({
+                stringValue(row, "ItemId"), lootText(row, "ItemName"), lootText(row, "ItemType"),
+                lootText(row, "Quality"), lootText(row, "Distribution"), lootDecimal(row, "DropChance"),
+                lootText(row, "ProbabilityMethod"), lootInteger(row, "MinAmount"),
+                lootInteger(row, "MaxAmount"), lootDecimal(row, "Weight"), *guaranteed
+            });
+        } while (row.next());
+    });
+    statement.executeUpdate("SET @qx_mob_id=NULL");
+    return data;
 }
 
 QuestXAdminReferenceData read(sql::Statement& statement, const GetReferenceData&)

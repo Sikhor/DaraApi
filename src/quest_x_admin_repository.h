@@ -8,6 +8,8 @@ QuestXAdminTree read(sql::Statement&, const GetQuestTree&);
 QuestXAdminHistory read(sql::Statement&, const GetVersions&);
 std::optional<QuestXAdminSnapshot> read(sql::Statement&, const GetVersion&);
 QuestXAdminQuest read(sql::Statement&, const GetQuest&);
+LootSystemStatus callLootSystem(sql::Statement&, LootOperation);
+MobLootOverview read(sql::Statement&, const GetMobLootOverview&);
 QuestXAdminReferenceData read(sql::Statement&, const GetReferenceData&);
 std::optional<std::string> validate(sql::Statement&, const ValidateQuest&);
 SaveResult save(sql::Statement&, const SaveQuest&, const std::string& actor);

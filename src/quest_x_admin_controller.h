@@ -3,7 +3,9 @@
 #include <string_view>
 
 namespace quest_x {
-using Route = std::variant<std::monostate, Query, Response>;
+inline constexpr char refreshPath[] = "/api/QuestXAdmin/AdminRefreshLootSystem";
+inline constexpr char statusPath[] = "/api/QuestXAdmin/GetLootSystemStatus";
+using Route = std::variant<std::monostate, Query, LootOperation, Response>;
 bool writePath(std::string_view path);
 Route parseWrite(std::string_view path, const std::string& body);
 Route route(std::string_view target, bool get);

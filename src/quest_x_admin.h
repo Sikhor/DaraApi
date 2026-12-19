@@ -16,6 +16,7 @@ struct QuestXAdminListItem {
     std::string questName{};
     std::string questGiver{};
     std::string questZoneId{};
+    std::string questType{};
     std::string questCategory{};
     std::string questDifficulty{};
     std::int32_t questLevel{};
@@ -39,6 +40,7 @@ struct QuestXAdminTreeItem {
     std::optional<std::int32_t> questOrder{};
     std::string questZoneId{};
     std::string questGiver{};
+    std::string questType{};
     std::string questCategory{};
     std::uint32_t questVersion{};
     bool isEnabled{};
@@ -104,6 +106,39 @@ struct GetVersions { std::string questId; };
 struct GetVersion { std::string questId; int version; };
 struct GetQuestTree {};
 struct GetReferenceData {};
+enum class LootOperation { status, refresh };
+struct LootSystemStatus {
+    bool catalogChanged, profilesChanged, itemsChanged, refreshRequired;
+    std::int64_t runId, issueCount, activeMobs, readyMobs, poolEntries;
+};
+
+struct GetMobLootOverview { std::string mobId; };
+
+// Preserve the database's decimal representation through JSON serialization.
+struct LootDecimal { std::string text; };
+struct MobLootItem {
+    std::string itemId;
+    std::optional<std::string> itemName, itemType, quality, distribution;
+    std::optional<LootDecimal> dropChance;
+    std::optional<std::string> probabilityMethod;
+    std::optional<std::int64_t> minAmount, maxAmount;
+    std::optional<LootDecimal> weight;
+    bool isGuaranteed;
+};
+
+struct MobLootOverview {
+    std::string mobId;
+    std::optional<std::string> mobName;
+    std::optional<std::int64_t> mobLevel;
+    std::optional<std::string> difficulty, profileCode;
+    std::string overviewStatus;
+    std::optional<std::string> resolutionStatus;
+    std::optional<bool> hasZoneAliases;
+    std::optional<LootDecimal> configuredEquipmentChance, configuredResourceChance;
+    std::optional<std::int64_t> configuredDropCount;
+    std::vector<MobLootItem> items;
+};
+
 struct QuestPayload {
     std::string json;
     std::string questId;
@@ -123,11 +158,16 @@ struct SaveResult {
     std::string modifiedBy, modifiedAt;
 };
 struct Issue { const char* code; const char* message; };
-using Query = std::variant<QuestXAdminListRequest, GetQuest, GetQuestTree, GetReferenceData, GetVersions, GetVersion,
+using Query = std::variant<QuestXAdminListRequest, GetQuest, GetQuestTree, GetReferenceData, GetMobLootOverview, GetVersions, GetVersion,
                            ValidateQuest, SaveQuest, SetEnabled>;
 
 struct Response {
     unsigned status;
     std::string body;
+    struct LootLog {
+        std::string overviewStatus;
+        std::size_t items;
+    };
+    std::optional<LootLog> lootLog{};
 };
 } // namespace quest_x

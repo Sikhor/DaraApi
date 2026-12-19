@@ -14,6 +14,8 @@ import sys
 import tempfile
 import time
 from contextlib import contextmanager
+from urllib.parse import quote
+from decimal import Decimal
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / 'tests/fixtures/quest_x_admin_3a.sql'
@@ -49,7 +51,7 @@ def check(port, sql):
     admin_token = bearer(roles=['quest_admin'], aud=['dara-chat', 'dara-api'])
     player = bearer()
 
-    def request(path, status=200, body=None, media='application/json', token=admin_token, extra=None):
+    def request(path, status=200, body=None, media='application/json', token=admin_token, extra=None, parse_float=float):
         conn = http.client.HTTPConnection('127.0.0.1', port, timeout=6)
         admin = not path.startswith('/')
         headers = {'Content-Type': media, **(extra or {})}
@@ -57,7 +59,7 @@ def check(port, sql):
             headers['Authorization'] = token
         conn.request('POST' if body is not None else 'GET', PREFIX + path if admin else path, body, headers)
         response = conn.getresponse()
-        data = json.loads(response.read())
+        data = json.loads(response.read(), parse_float=parse_float)
         assert response.status == status, (path, response.status, data)
         if status == 401:
             assert response.getheader('WWW-Authenticate') == 'Bearer'
@@ -65,6 +67,64 @@ def check(port, sql):
             assert response.getheader('Cache-Control') == 'no-store'
             assert data['success'] is (200 <= status < 300)
         return data
+
+    overview = 'GetMobLootOverview'
+    loot = overview + '?mobId='
+    request(loot + 'KrakenMother', 401, token=None)
+    request(loot + 'KrakenMother', 401, token=bearer(key='wrong', roles=['quest_admin']))
+    request(loot + 'KrakenMother', 403, token=player)
+    request(loot + 'KrakenMother', 405, body='{}')
+    request(PREFIX + 'GetMobLootOverView?mobId=KrakenMother', 404)
+    for query in ['', '?mobId=', '?mobId=+%09%0A', '?mobId=%E3%80%80', '?MobId=X',
+                  '?mobId=%GG', '?mobId=%FF', '?mobId=%00', '?mobId=A&mobId=B',
+                  '?mobId=A&extra=B', '?mobId=' + 'x'*256]:
+        request(overview + query, 400)
+    for mob_id in [" MiXeD+雪 &?' ", 'é'*255]:
+        assert request(loot + quote(mob_id, safe=''))['mobId'] == mob_id
+
+    for _ in range(4):
+        kraken = request(loot + 'KrakenMother')
+        assert kraken['overviewStatus'] == 'OK' and kraken['configuredDropCount'] == 4
+        assert kraken['configuredEquipmentChance'] == 100 and kraken['hasZoneAliases'] is False
+        assert [i['distribution'] for i in kraken['items']] == ['Exclusive']*2 + ['Restricted']*6
+        assert all(i['dropChance'] == 50 for i in kraken['items'])
+        assert kraken['items'][0] == dict(itemId='Axe_FleshRipper', itemName='The Flesh Ripper',
+            itemType='Weapon', quality='Hyper', distribution='Exclusive', dropChance=50,
+            probabilityMethod='Exact', minAmount=1, maxAmount=1, weight=100, isGuaranteed=False)
+        spider = request(loot + '002_Spider')
+        assert [(i['itemId'], i['dropChance']) for i in spider['items']] == [
+            ('L1SilkRareResource', 35.78571429), ('L1LeatherResource', 7.15714286),
+            ('L1SilkResource', 7.15714286)]
+        assert all(i['itemType'] == 'Resource' and i['quality'] is None for i in spider['items'])
+        sinna = request(loot + '008GBBoardaSinna')
+        assert sinna['configuredDropCount'] == 2 and len(sinna['items']) == 4
+        assert all(i['dropChance'] == 50 for i in sinna['items'])
+        assert request('/ready') == {'status': 'ok'}
+
+    precise, = request(loot + 'HighPrecision', parse_float=Decimal)['items']
+    assert precise['dropChance'] == Decimal('0.12345678901234567890')
+    assert precise['probabilityMethod'] == 'Estimated4096'
+    guaranteed = request(loot + 'Guaranteed')
+    item, = guaranteed['items']
+    assert item['weight'] == 9223372036854775807 and item['isGuaranteed'] is True
+    assert guaranteed['hasZoneAliases'] is True
+    ambiguous = request(loot + 'CoarsieNorsi')
+    assert ambiguous == dict(success=True, mobId='CoarsieNorsi', mobName='Norsi', mobLevel=5,
+        difficulty='GroupBoss', profileCode='Animal', overviewStatus='Ambiguous',
+        resolutionStatus='Ambiguous', hasZoneAliases=False, configuredEquipmentChance=100,
+        configuredDropCount=2, configuredResourceChance=50.1, items=[])
+    unknown = request(loot + 'UnknownMob12345')
+    assert unknown['overviewStatus'] == unknown['resolutionStatus'] == 'UnknownMob'
+    assert unknown['items'] == [] and unknown['mobName'] is None and unknown['mobLevel'] is None
+    assert unknown['configuredDropCount'] is None and unknown['configuredResourceChance'] is None
+    for status in ['EmptyPool', 'ProfileNotReady', 'MissingDifficultyRule', 'NoEligibleDrops']:
+        result = request(loot + status)
+        assert result['overviewStatus'] == status and result['items'] == []
+    for invalid in ['NoRows', 'BadColumns', 'DatabaseError']:
+        failure = request(loot + invalid, 500)
+        assert failure == dict(success=False, errorCode='INTERNAL_ERROR',
+                               message='Could not complete the request.')
+    assert request(loot + 'KrakenMother') == kraken
 
     assert request('/health', token=None) == {'status': 'ok'}
     assert request('/ready', token=None) == {'status': 'ok'}
@@ -98,10 +158,17 @@ def check(port, sql):
     disabled, = [item for item in catalog['quests'] if not item['isEnabled']]
     assert disabled == dict(questId='__TEST_J', questName='Repair', questLevel=1, questOrder=1,
                             questZoneId='Station', questGiver='Bob', questCategory='Story',
-                            questVersion=1, isEnabled=False, dependencies=[])
+                            questType='', questVersion=1, isEnabled=False, dependencies=[])
     listing = request('GetQuests')
     assert (listing['total'], listing['page'], listing['pageSize']) == (2, 1, 50)
-    assert len(request('GetQuests?pageSize=1')['quests']) == 1
+    assert set(listing) == {'success', 'total', 'page', 'pageSize', 'quests'}
+    for item in listing['quests']:
+        assert set(item) == {'questId', 'questName', 'questGiver', 'questZoneId', 'questType',
+                             'questCategory', 'questDifficulty', 'questLevel', 'questVersion',
+                             'questDevStatus', 'stepCount', 'isEnabled', 'createdBy', 'modifiedBy', 'modifiedAt'}
+        assert item['questType'] == ''
+    for number, item in enumerate(listing['quests'], 1):
+        assert request(f'GetQuests?page={number}&pageSize=1')['quests'] == [item]
     empty = request('GetQuests?page=3&pageSize=1')
     assert empty['total'] == 2 and empty['quests'] == []
     for query in ['search=Repair', 'search=__TEST_J', 'zoneId=Station', 'questGiver=Bob',
@@ -110,8 +177,19 @@ def check(port, sql):
         item, = page['quests']
         assert page['total'] == 1 and item['questId'] == '__TEST_J'
         assert item['stepCount'] == 2 and item['isEnabled'] is False and 'steps' not in item
+        assert item['questCategory'] == 'Story' and item['questType'] == ''
     assert request('GetQuests?enabled=true')['quests'][0]['questId'] == 'Second'
     assert request('GetQuests?search=%27')['total'] == 0
+
+    # Exercise both current list rows and published tree nodes in the private database.
+    for types in [('Armor Mission', 'Weapon Mission'), ('  MiXeD Mission  ', ''), ('', '')]:
+        for table in ('Quests', 'QuestVersions'):
+            sql(f"UPDATE {table} SET QuestType=IF(QuestId='__TEST_J','{types[0]}','{types[1]}')")
+        for route in ('GetQuests', 'GetQuestTree'):
+            rows = request(route)['quests']
+            assert {q['questId']: (q['questType'], q['questCategory']) for q in rows} == {
+                '__TEST_J': (types[0], 'Story'), 'Second': (types[1], 'Other')}
+        assert request('GetQuests?category=Story&pageSize=1')['quests'][0]['questType'] == types[0]
 
     expected = json.loads(FIXTURE.read_text().split("SET @doc='")[1].split("';")[0])
     for entries in [expected['requirements'], *expected['rewards'].values()]:
@@ -318,6 +396,19 @@ def check(port, sql):
     assert request('/ready') == {'status': 'ok'}
 
 
+def fixture_bytes(path):
+    if path.name != 'MySQLCreateQuests.sql':
+        return path.read_bytes()
+    # Mock the extended result sets only when loading the older SQL snapshot into private MySQL.
+    snapshot = path.read_text()
+    snapshot = snapshot.replace(' AS StepCount\n', ' AS StepCount,q.QuestType\n')
+    snapshot = snapshot.replace('v.QuestVersion,q.IsEnabled\nFROM Quests q JOIN QuestVersions',
+                                'v.QuestVersion,q.IsEnabled,v.QuestType\nFROM Quests q JOIN QuestVersions')
+    snapshot = snapshot.replace('QuestVersion,IsEnabled\n    FROM QuestAdminTreeQuests',
+                                'QuestVersion,IsEnabled,QuestType\n    FROM QuestAdminTreeQuests')
+    return snapshot.encode()
+
+
 def run(sock):
     # CREATE DATABASE deliberately fails if this schema already exists.
     mysql = ['mysql', '--no-defaults', '-uroot', '-S', str(sock)]
@@ -326,8 +417,9 @@ def run(sock):
         CREATE USER 'qx_http'@'localhost' IDENTIFIED BY '{password}';
         GRANT EXECUTE ON test_quest_x_admin.* TO 'qx_http'@'localhost';
         SET GLOBAL time_zone='+05:00';""", text=True, check=True)
-    for path in [ROOT / 'SQLLookup/MySQLCreateFactions.sql', ROOT / 'SQLLookup/MySQLCreateQuests.sql', FIXTURE]:
-        subprocess.run(mysql + ['test_quest_x_admin'], input=path.read_bytes(), check=True,
+    for path in [ROOT / 'SQLLookup/MySQLCreateFactions.sql', ROOT / 'SQLLookup/MySQLCreateQuests.sql',
+                 FIXTURE, ROOT / 'tests/fixtures/mob_loot_overview.sql']:
+        subprocess.run(mysql + ['test_quest_x_admin'], input=fixture_bytes(path), check=True,
                        stdout=subprocess.DEVNULL)
     subprocess.run(mysql, input=b"GRANT SELECT ON test_quest_x_admin.Timeline TO 'qx_http'@'localhost';",
                    check=True)
@@ -352,7 +444,7 @@ def run(sock):
         check(port, sql)
 
 
-if __name__ == '__main__':
+def private_mysql(run):
     with tempfile.TemporaryDirectory() as tmp:
         sock = Path(tmp) / 'mysql.sock'
         base = ['mysqld', '--no-defaults', '--datadir=' + tmp + '/data']
@@ -369,3 +461,7 @@ if __name__ == '__main__':
             else:
                 raise RuntimeError('MySQL startup timeout')
             run(sock)
+
+
+if __name__ == '__main__':
+    private_mysql(run)

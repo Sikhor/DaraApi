@@ -2,14 +2,17 @@
 
 Remote clients must use HTTPS through Apache. DaraApi accepts HTTP only on loopback.
 
-The six read endpoints accept GET requests with UTF-8 URL-encoded query parameters and no body.
-All nine endpoints require `Authorization: Bearer <JWT>` with the signed
+The eight read endpoints accept GET requests with UTF-8 URL-encoded query parameters and no body.
+All QuestXAdmin endpoints require `Authorization: Bearer <JWT>` with the signed
 `quest_admin` role and `dara-api` audience. See [token requirements](../README.md#bearer-tokens).
 Prefix paths below with `https://gameinfo.daraempire.com/api/v001/daraapi`.
 Missing or invalid credentials return HTTP 401 with `WWW-Authenticate: Bearer`.
 A valid token without that role returns HTTP 403. Both use the error envelope below.
 
-Audit records use the server setting
+For [POST /api/QuestXAdmin/AdminSyncMobCatalog](MobCatalog.md), send a complete mob snapshot.
+The API logs the authenticated character and allows 10 MiB by default.
+
+Quest audit records use the server setting
 `DARA_QUEST_ADMIN_ACTOR` (default `DaraApi`). It identifies the service only. Responses use JSON and `Cache-Control: no-store`.
 
 ## GET /api/QuestXAdmin/GetQuests
@@ -27,6 +30,8 @@ Example request `/api/QuestXAdmin/GetQuests?search=Repair&enabled=false&page=1&p
 
 Omit unused filters. HTTP 200 returns quest summaries ordered by ID.
 The total counts all matches before pagination, including when the page is empty.
+Each summary includes `questType` as stored in MySQL, including case and whitespace.
+Empty or null values return `""`. The `category` filter still uses `questCategory`.
 
 ```json
 {
@@ -40,6 +45,7 @@ The total counts all matches before pagination, including when the page is empty
       "questName": "Repair",
       "questGiver": "Bob",
       "questZoneId": "Station",
+      "questType": "Armor Mission",
       "questCategory": "Story",
       "questDifficulty": "Normal",
       "questLevel": 1,
@@ -59,6 +65,8 @@ The total counts all matches before pagination, including when the page is empty
 
 Send a GET request with no query parameters or body. HTTP 200 returns the
 complete current catalog, including disabled quests. Each quest appears once.
+Every node includes the same `questType` string as in the list contract. The client
+maps this value to artwork. Dependency objects are unchanged.
 An empty catalog returns `{"success":true,"quests":[]}`. Filters and pagination
 parameters return HTTP 400 with `INVALID_QUERY_PARAMETERS`.
 
@@ -73,6 +81,7 @@ parameters return HTTP 400 with `INVALID_QUERY_PARAMETERS`.
       "questOrder": 1,
       "questZoneId": "Station",
       "questGiver": "Commander",
+      "questType": "",
       "questCategory": "Story",
       "questVersion": 1,
       "isEnabled": true,
@@ -85,6 +94,7 @@ parameters return HTTP 400 with `INVALID_QUERY_PARAMETERS`.
       "questOrder": null,
       "questZoneId": "Station",
       "questGiver": "Engineer",
+      "questType": "Weapon Mission",
       "questCategory": "Story",
       "questVersion": 3,
       "isEnabled": false,
@@ -283,6 +293,173 @@ one group use OR and groups combine with AND. Preserve disabled entries and comm
 Read `amount` and `reputationChange` as signed 64-bit integers without passing
 through double precision. Configurable faction rules do not imply gameplay support.
 
+## Loot system status and refresh
+
+Both Data Sync operations require a signed `quest_admin` token. Use HTTPS
+through Apache and send no query parameters.
+
+| Method and route | Input | MySQL procedure |
+| --- | --- | --- |
+| `GET /api/QuestXAdmin/GetLootSystemStatus` | No body | `sp_GetLootSystemStatus()` |
+| `POST /api/QuestXAdmin/AdminRefreshLootSystem` | `Content-Type: application/json` and `{}` | `sp_RefreshLootSystem()` |
+
+Refresh requires the trusted HTTPS proxy to overwrite `X-Forwarded-Proto` with
+`https`. It runs once per accepted request. GET never initiates a refresh.
+The procedure manages locking, commit and rollback. Catalog sync continues to
+import with retirement disabled. MySQL classifies profiles during import.
+Only the explicit refresh action runs the full refresh.
+
+Both endpoints return HTTP 200 with the following fields on success.
+
+```json
+{
+  "success": true,
+  "catalogChanged": false,
+  "profilesChanged": false,
+  "itemsChanged": false,
+  "refreshRequired": false,
+  "runId": 4,
+  "issueCount": 495,
+  "activeMobs": 442,
+  "readyMobs": 288,
+  "poolEntries": 1871
+}
+```
+
+All change flags and `refreshRequired` are booleans supplied by MySQL.
+The other five fields are nonnegative integers. `runId` can be zero before
+the first full refresh. Warnings contribute to `issueCount` and do not turn
+a successful operation into a failure. The API omits `CompletedAt`.
+
+The database read timeouts are 15 seconds for status and 30 seconds for
+refresh. The HTTP deadlines including queue time are 17 and 32 seconds,
+respectively, below Unreal's 20 and 35 seconds. If the client loses the
+response or receives `LOOT_REFRESH_OUTCOME_UNKNOWN`, refresh may have committed
+or may still be running. Call `GetLootSystemStatus` and inspect `runId` and
+`refreshRequired` before deciding to retry. Do not retry POST automatically.
+
+Errors use the standard `success`, `errorCode` and `message` envelope.
+
+| HTTP | Meaning |
+| --- | --- |
+| 400 | Invalid parameters or refresh body |
+| 401 / 403 | Missing or invalid token, insufficient role, or HTTPS required for refresh |
+| 405 | Wrong method, with the allowed method in `Allow` |
+| 409 | `CATALOG_BUSY` when the catalog lock is busy |
+| 413 / 415 | Refresh body over 1 MiB or unsupported media type |
+| 500 | Database failure, missing or malformed status row, or unconfirmed refresh |
+| 503 | Database unavailable, worker queue full or connection lost |
+| 504 | `LOOT_STATUS_TIMEOUT` or `LOOT_REFRESH_OUTCOME_UNKNOWN` |
+
+The API account needs EXECUTE on both procedures. The isolated test uses
+only those two grants. Run `python3 -B tests/test_loot_system.py build/DaraApi`
+to exercise the routes and real timeouts in a temporary MySQL instance.
+
+## GET /api/QuestXAdmin/GetMobLootOverview
+
+Inspect possible drops for one Unreal DaraMobDataTable row. Send exactly one
+`mobId` query parameter containing 1–255 UTF-8 characters, including at least
+one non-whitespace character. The API URL-decodes it without trimming or
+changing case. Encode a literal plus sign as `%2B`.
+
+```bash
+curl --fail-with-body --get \
+  -H "Authorization: Bearer ${DARA_API_TOKEN}" \
+  --data-urlencode "mobId=KrakenMother" \
+  https://gameinfo.daraempire.com/api/v001/daraapi/api/QuestXAdmin/GetMobLootOverview
+```
+
+The account needs EXECUTE on `dara.sp_GetMobLootOverview` (SQL SECURITY DEFINER).
+The API uses a prepared binding for the single input on the worker connection,
+drains procedure results, and clears the binding before reuse. This read only
+inspects loot. It never calls `sp_GetLoot` or records an encounter.
+
+### Reading the response
+
+HTTP 200 means the lookup succeeded. Read `overviewStatus` for the business
+result. The API passes through MySQL values such as `OK`, `UnknownMob`,
+`ProfileNotReady`, `MissingDifficultyRule`, `EmptyPool`, `Ambiguous` and
+`NoEligibleDrops`. The independent `resolutionStatus` describes how MySQL
+resolved the runtime identity, for example `Unique` or `IdenticalCommon`.
+Preserve the distinction between absent metadata (JSON null) and a zero or false value.
+
+These two HTTP 200 responses were observed against the installed procedure.
+Status and loot depend on the database snapshot.
+
+```json
+{
+  "success": true,
+  "mobId": "KrakenMother",
+  "mobName": "Kraken Mother",
+  "mobLevel": 50,
+  "difficulty": "RaidBoss",
+  "profileCode": "Kraken",
+  "overviewStatus": "ProfileNotReady",
+  "resolutionStatus": "Unique",
+  "hasZoneAliases": false,
+  "configuredEquipmentChance": 100.00,
+  "configuredDropCount": 4,
+  "configuredResourceChance": 100.00,
+  "items": []
+}
+```
+
+```json
+{
+  "success": true,
+  "mobId": "UnknownMob12345",
+  "mobName": null,
+  "mobLevel": null,
+  "difficulty": null,
+  "profileCode": null,
+  "overviewStatus": "UnknownMob",
+  "resolutionStatus": "UnknownMob",
+  "hasZoneAliases": false,
+  "configuredEquipmentChance": null,
+  "configuredDropCount": null,
+  "configuredResourceChance": null,
+  "items": []
+}
+```
+
+`items` always contains an array in MySQL order. The API returns all items
+without pagination and skips rows with SQL NULL `ItemId`. Each entry has
+the following shape, taken from the populated KrakenMother test fixture.
+
+```json
+{
+  "itemId": "Axe_FleshRipper",
+  "itemName": "The Flesh Ripper",
+  "itemType": "Weapon",
+  "quality": "Hyper",
+  "distribution": "Exclusive",
+  "dropChance": 50.00000000000000000000,
+  "probabilityMethod": "Exact",
+  "minAmount": 1,
+  "maxAmount": 1,
+  "weight": 100,
+  "isGuaranteed": false
+}
+```
+
+All chances are unrounded numeric percentages. A value of 50 means 50%.
+Keep `weight` separate from `dropChance`. The formula and the meaning of
+`probabilityMethod` come from MySQL. The client can display `Exact`,
+`ExactWeighted` or `Estimated4096` as supplied. Item metadata such as
+`quality` may be null. `isGuaranteed` and available `hasZoneAliases`
+are booleans. Levels, counts and amounts are integers.
+
+Errors use `{"success":false,"errorCode":"...","message":"..."}`.
+
+| HTTP | Meaning |
+| --- | --- |
+| 400 | INVALID_QUERY_PARAMETERS for missing, invalid, repeated or extra parameters |
+| 401 | UNAUTHORIZED for a missing or invalid token |
+| 403 | FORBIDDEN without the signed quest_admin role |
+| 405 | METHOD_NOT_ALLOWED for methods other than GET |
+| 500 | INTERNAL_ERROR for a failed query, malformed result or no result rows |
+| 503 | DATABASE_BUSY or DATABASE_UNAVAILABLE |
+
 ## GET /api/QuestXAdmin/GetReferenceData
 
 Takes no parameters. HTTP 200 returns the following fields. Dynamic arrays are
@@ -386,7 +563,7 @@ the snapshot's `quest` to SaveQuest with the current published version as
 `expectedVersion` and a new outer `changeComment`. This creates one new version
 and preserves the quest's current enabled state.
 
-## Write requests
+## Quest write requests
 
 Send POST with `Content-Type: application/json`, no query string, and at most
 1 MiB of UTF-8 JSON. For validation and saving, use the complete `quest` from

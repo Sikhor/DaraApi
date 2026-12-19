@@ -7,6 +7,8 @@ Response serialize(const QuestXAdminSnapshot& snapshot);
 Response serialize(const QuestXAdminQuest& quest);
 Response serialize(const QuestXAdminListResponse& list);
 Response serialize(const QuestXAdminTree& tree);
+Response serialize(const LootSystemStatus&);
+Response serialize(const MobLootOverview&);
 Response serialize(const QuestXAdminReferenceData& data);
 Response error(unsigned status, const char* code, const char* message);
 Response serialize(const SaveResult&);

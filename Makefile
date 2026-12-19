@@ -1,6 +1,6 @@
 BUILD_DIR ?= build
 
-.PHONY: build run StartServer CheckServer
+.PHONY: build run StartServer CheckServer CheckMobGrants
 build:
 	cmake -S . -B "$(BUILD_DIR)"
 	cmake --build "$(BUILD_DIR)"
@@ -8,10 +8,13 @@ build:
 run: build
 	"./$(BUILD_DIR)/DaraApi"
 
-StartServer CheckServer: private SHELL := /bin/bash
+StartServer CheckServer CheckMobGrants: private SHELL := /bin/bash
 
 StartServer: build
 	@set -ea; source ./.env; exec "./$(BUILD_DIR)/DaraApi"
+
+CheckMobGrants: build
+	@set -ea; source ./.env; exec "./$(BUILD_DIR)/DaraApi" CheckMobGrants
 
 CheckServer:
 	@set -ea; source ./.env; \

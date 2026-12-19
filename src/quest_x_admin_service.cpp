@@ -119,6 +119,41 @@ Response internalError()
     return error(500, "INTERNAL_ERROR", "Could not complete the request.");
 }
 
+Response executeLootSystem(sql::Statement& statement, LootOperation operation)
+{
+    return serialize(callLootSystem(statement, operation));
+}
+
+Response lootSystemFailure(LootOperation operation, unsigned status)
+{
+    if (operation == LootOperation::refresh)
+        return error(status, "LOOT_REFRESH_OUTCOME_UNKNOWN",
+                     "Refresh outcome unknown. Check GetLootSystemStatus before retrying.");
+    if (status == 504) return error(504, "LOOT_STATUS_TIMEOUT", "Loot status request timed out.");
+    if (status == 503) return error(503, "DATABASE_UNAVAILABLE", "Database unavailable.");
+    return internalError();
+}
+
+Response lootSystemError(LootOperation operation, const sql::SQLException& e)
+{
+    const int code = e.getErrorCode();
+    bool busy = code == 1205 || code == 1213 || code == 3572;
+    if (code == 1644 || e.getSQLState() == "45000") {
+        std::string signal = e.what();
+        for (auto& c : signal) {
+            if (c >= 'a' && c <= 'z') c -= 'a' - 'A';
+            if (c == ' ') c = '_';
+        }
+        busy = busy || signal == "MOB_IMPORT_BUSY" || signal == "LOOT_REFRESH_BUSY" ||
+               (signal.find("CATALOG") != signal.npos && signal.find("BUSY") != signal.npos);
+    }
+    if (busy)
+        return error(409, "CATALOG_BUSY", "The catalog is busy. Check GetLootSystemStatus before retrying.");
+    if (code == 2013 || code == 3024) return lootSystemFailure(operation, 504);
+    if (code == 2006) return lootSystemFailure(operation, 503);
+    return lootSystemFailure(operation, 500);
+}
+
 Response databaseError(const sql::SQLException& e)
 {
     if (e.getSQLState() == "45000") {

@@ -1,11 +1,15 @@
 #include "quest_x_json.h"
 #include <json-c/json.h>
 #include <memory>
+#include <charconv>
+#include <cmath>
+#include <stdexcept>
 
 namespace quest_x {
 namespace {
 using Json = std::unique_ptr<json_object, decltype(&json_object_put)>;
 
+void append(json_object*, const MobLootItem&);
 void append(json_object*, const QuestXJournal&);
 void append(json_object*, const QuestXRepeat&);
 void append(json_object*, const QuestXTiming&);
@@ -32,6 +36,22 @@ void append(json_object*, const QuestXAdminReferenceData&);
 json_object* encode(const std::string& value)
 {
     return json_object_new_string_len(value.data(), value.size());
+}
+
+json_object* encode(const LootDecimal& value)
+{
+    // json-c retains the exact validated DECIMAL text as a JSON number.
+    const auto& text = value.text;
+    double number;
+    auto end = text.data() + text.size();
+    auto parsed = std::from_chars(text.data(), end, number);
+    // from_chars also accepts forms like .5 and 1. that are invalid in JSON.
+    if (parsed.ec != std::errc{} || parsed.ptr != end || !std::isfinite(number) ||
+        text.find_first_not_of("0123456789.") != std::string::npos ||
+        text.front() == '.' || text.back() == '.' ||
+        (text.size() > 1 && text.front() == '0' && text[1] != '.'))
+        throw std::runtime_error("Invalid loot decimal");
+    return json_object_new_double_s(number, text.c_str());
 }
 
 template<class T>
@@ -226,6 +246,7 @@ void append(json_object* out, const QuestXAdminListItem& value)
     put(out, "questName", value.questName);
     put(out, "questGiver", value.questGiver);
     put(out, "questZoneId", value.questZoneId);
+    put(out, "questType", value.questType);
     put(out, "questCategory", value.questCategory);
     put(out, "questDifficulty", value.questDifficulty);
     put(out, "questLevel", value.questLevel);
@@ -284,6 +305,7 @@ void append(json_object* out, const QuestXAdminTreeItem& value)
     put(out, "questOrder", value.questOrder);
     put(out, "questZoneId", value.questZoneId);
     put(out, "questGiver", value.questGiver);
+    put(out, "questType", value.questType);
     put(out, "questCategory", value.questCategory);
     put(out, "questVersion", value.questVersion);
     put(out, "isEnabled", value.isEnabled);
@@ -300,6 +322,21 @@ void append(json_object* out, const QuestXAdminReferenceData& value)
                                         "QuestInactive", "FactionMinimum", "FactionMaximum"});
     put(out, "factions", value.factions);
     put(out, "timelines", value.timelines);
+}
+
+void append(json_object* out, const MobLootItem& item)
+{
+    put(out, "itemId", item.itemId);
+    put(out, "itemName", item.itemName);
+    put(out, "itemType", item.itemType);
+    put(out, "quality", item.quality);
+    put(out, "distribution", item.distribution);
+    put(out, "dropChance", item.dropChance);
+    put(out, "probabilityMethod", item.probabilityMethod);
+    put(out, "minAmount", item.minAmount);
+    put(out, "maxAmount", item.maxAmount);
+    put(out, "weight", item.weight);
+    put(out, "isGuaranteed", item.isGuaranteed);
 }
 
 Response finish(Json& out, unsigned status = 200)
@@ -348,6 +385,41 @@ Response serialize(const QuestXAdminTree& tree)
     Json out(json_object_new_object(), json_object_put);
     put(out.get(), "quests", tree.quests);
     return finish(out);
+}
+
+Response serialize(const LootSystemStatus& data)
+{
+    Json out(json_object_new_object(), json_object_put);
+    put(out.get(), "catalogChanged", data.catalogChanged);
+    put(out.get(), "profilesChanged", data.profilesChanged);
+    put(out.get(), "itemsChanged", data.itemsChanged);
+    put(out.get(), "refreshRequired", data.refreshRequired);
+    put(out.get(), "runId", data.runId);
+    put(out.get(), "issueCount", data.issueCount);
+    put(out.get(), "activeMobs", data.activeMobs);
+    put(out.get(), "readyMobs", data.readyMobs);
+    put(out.get(), "poolEntries", data.poolEntries);
+    return finish(out);
+}
+
+Response serialize(const MobLootOverview& data)
+{
+    Json out(json_object_new_object(), json_object_put);
+    put(out.get(), "mobId", data.mobId);
+    put(out.get(), "mobName", data.mobName);
+    put(out.get(), "mobLevel", data.mobLevel);
+    put(out.get(), "difficulty", data.difficulty);
+    put(out.get(), "profileCode", data.profileCode);
+    put(out.get(), "overviewStatus", data.overviewStatus);
+    put(out.get(), "resolutionStatus", data.resolutionStatus);
+    put(out.get(), "hasZoneAliases", data.hasZoneAliases);
+    put(out.get(), "configuredEquipmentChance", data.configuredEquipmentChance);
+    put(out.get(), "configuredDropCount", data.configuredDropCount);
+    put(out.get(), "configuredResourceChance", data.configuredResourceChance);
+    put(out.get(), "items", data.items);
+    auto response = finish(out);
+    response.lootLog = Response::LootLog{data.overviewStatus, data.items.size()};
+    return response;
 }
 
 Response serialize(const QuestXAdminReferenceData& data)
