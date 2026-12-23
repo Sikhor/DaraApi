@@ -1,0 +1,64 @@
+{
+  "Bootstrap": {
+    "characterName": "Scout"
+  },
+  "GetForQuestGiver": {
+    "characterName": "Scout",
+    "questGiver": "Dungina",
+    "zoneId": "Dungeon",
+    "includeLocked": false
+  },
+  "Start": {
+    "characterName": "Scout",
+    "questId": "Test1",
+    "offeredVersion": 2,
+    "questGiver": "Dungina",
+    "zoneId": "Dungeon",
+    "commandId": "30d8bd1b-a6a4-45f2-a33b-c7049392ffec",
+    "sequence": "1",
+    "expectedRevision": "0"
+  },
+  "ApplyEvent": {
+    "characterName": "Scout",
+    "eventId": "18421e02-e334-47a3-9f7b-f09b30282055",
+    "sequence": "2",
+    "expectedRevision": "1",
+    "occurredAt": "2026-12-21T14:54:38.713157Z",
+    "action": "Kill",
+    "targetId": "Spider",
+    "receiverId": "",
+    "quantity": 1,
+    "zoneId": "Dungeon",
+    "areaId": "Hall",
+    "sourceTransactionId": "",
+    "candidates": [
+      {
+        "attemptId": "9007199254741996",
+        "questId": "Test1",
+        "questVersion": 2,
+        "questStepId": 1,
+        "activationRevision": "1"
+      }
+    ]
+  },
+  "lockedAcceptance": {
+    "characterName": "Scout",
+    "questId": "DummyFire",
+    "offeredVersion": 2,
+    "questGiver": "Dungona",
+    "zoneId": "Dungeon",
+    "commandId": "8ac00afc-7a7b-4ff5-ac72-0eb3c0602ec4",
+    "sequence": "1",
+    "expectedRevision": "0"
+  },
+  "duplicateAcceptance": {
+    "characterName": "Scout",
+    "questId": "Test1",
+    "offeredVersion": 2,
+    "questGiver": "Dungina",
+    "zoneId": "Dungeon",
+    "commandId": "30d8bd1b-a6a4-45f2-a33b-c7049392ffec",
+    "sequence": "1",
+    "expectedRevision": "0"
+  }
+}

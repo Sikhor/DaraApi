@@ -121,6 +121,16 @@ printf 'Authorization: Bearer %s\n' "$DARA_API_TOKEN" | curl -H @- -i http://127
   -H 'Content-Type: application/json' --data '{"charName":"ExampleCharacter"}'
 ```
 
+## Player activity in the server console
+
+DaraApi writes UTC timestamps and player activity to standard error. For example, a successful quest load at login looks like this.
+
+```text
+2026-12-22T12:00:00Z INFO: QuestXPlayer queue_us=42 operation=Bootstrap character="Mira" server=world-1 status=200 duration_ms=8 quests loaded
+```
+
+The game server can also call Bootstrap to refresh a journal, so repeated loads may belong to one session. Each validated QuestXPlayer request includes the character supplied by the game server, the server ID from its verified token, queue wait in microseconds, and elapsed time from submission in milliseconds. Legacy QuestGetOpen queries log the matching signed character and status.
+
 ## Mob catalog administration
 
 [POST /api/QuestXAdmin/AdminSyncMobCatalog](docs/MobCatalog.md) imports a complete Unreal snapshot over HTTPS.
@@ -227,3 +237,17 @@ git push -u origin main
 ```
 
 If the repository already exists, run only the push after authenticating.
+
+## QuestX Player
+
+[Game-server API and Unreal contract](docs/QuestXPlayer.md) · [Windows MySQL handoff](docs/QuestXPlayerMySQLContract.md)
+
+The POST operations under `/api/QuestXPlayer/` are disabled unless a separate
+`DARA_QUEST_SERVER_JWT_SECRET` is configured. Install and verify the Windows-owned
+procedures first. Enable the isolated contract suite with
+`cmake -S . -B build -DQUEST_X_PLAYER_INTEGRATION=ON`, run `make build` and
+`ctest --test-dir build -R QuestXPlayer --output-on-failure`.
+
+The player integration suite requires the Windows SQL snapshots in `SQLLookup/`.
+See [real Bootstrap and ApplyEvent results, HTTPS checks and reproduction](docs/QuestXPlayerBenchmark.md)
+and [remaining Windows work](docs/QuestXPlayerMySQLContract.md#phase-3-windows-work).

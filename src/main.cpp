@@ -4,6 +4,7 @@
 #include "quest_x_admin_controller.h"
 #include "quest_x_admin_service.h"
 #include "quest_x_json.h"
+#include "quest_x_player.h"
 
 #include <boost/asio.hpp>
 #include <boost/beast.hpp>
@@ -188,6 +189,15 @@ public:
     {
         return run_statement("sp_QuestGetOpen", [&](sql::Statement& statement) {
             body = quest::get_open(statement, character_name);
+            return true;
+        });
+    }
+
+    bool player(const quest_x::player::Request& request, quest_x::Response& response,
+                std::string_view cursor_key) const
+    {
+        return run_statement("QuestXPlayer", [&](sql::Statement& statement) {
+            response = quest_x::player::execute(statement, request, cursor_key);
             return true;
         });
     }
@@ -498,10 +508,17 @@ struct MobLimits {
     unsigned rows = positive_setting("DARA_MOB_MAX_ROWS", "10000", 65535);
 };
 
+struct HttpServices {
+    auth::Verifier user;
+    auth::ServerVerifier server;
+    std::string cursor_key;
+    std::unique_ptr<DatabaseWorkers> player_workers;
+};
+
 class Session : public std::enable_shared_from_this<Session> {
 public:
-    Session(tcp::socket socket, DatabaseWorkers& database, const auth::Verifier& verifier, MobLimits limits)
-        : stream_(std::move(socket)), database_(database), verifier_(verifier), limits_(limits)
+    Session(tcp::socket socket, DatabaseWorkers& database, const HttpServices& services, MobLimits limits)
+        : stream_(std::move(socket)), database_(database), services_(services), limits_(limits)
     {
         parser_.header_limit(8192);
         parser_.body_limit(limits_.bytes);
@@ -514,6 +531,9 @@ public:
             [self = shared_from_this()](beast::error_code error, std::size_t) {
                 if (!error) {
                     self->respond();
+                } else if (error == http::error::body_limit &&
+                           request_path(self->parser_.get()).starts_with("/api/QuestXPlayer/")) {
+                    self->player_too_large();
                 } else if (error == http::error::body_limit && request_path(self->parser_.get()) == mob_path) {
                     if (self->authorize(true)) self->mob_too_large();
                 } else if (error == http::error::body_limit && self->admin_write_path()) {
@@ -553,7 +573,7 @@ private:
         const auto header = request[http::field::authorization];
         if (request.count(http::field::authorization) == 1 &&
             beast::iequals(header.substr(0, 7), "Bearer ")) {
-            identity_ = verifier_(std::string(header.substr(7)));
+            identity_ = services_.user(std::string(header.substr(7)));
         }
         if (identity_ && (!admin || identity_->quest_admin)) return true;
         deny(admin, identity_.has_value());
@@ -564,6 +584,10 @@ private:
     {
         const auto& request = parser_.get();
         const auto path = request_path(request);
+        if (path.starts_with("/api/QuestXPlayer/")) {
+            read_player(path);
+            return;
+        }
         if (path == mob_path) {
             if (authorize(true)) read_mobs();
             return;
@@ -792,6 +816,92 @@ private:
         }
     }
 
+    void write_player(const quest_x::Response& result)
+    {
+        auto response = json_response(parser_.get(), "/api/QuestXPlayer/", static_cast<http::status>(result.status),
+                                      result.body, result.status == 405 ? "POST" : nullptr);
+        response.set(http::field::cache_control, "no-store");
+        if (result.status == 401) response.set(http::field::www_authenticate, "Bearer");
+        write(std::move(response));
+    }
+
+    void player_too_large()
+    {
+        write_player(quest_x::error(413, "PAYLOAD_TOO_LARGE", "Request exceeds 64 KiB."));
+    }
+
+    void read_player(beast::string_view path)
+    {
+        const auto& request = parser_.get();
+        auto op = quest_x::player::route({path.data(), path.size()});
+        if (!op || !services_.server)
+            return write_player(quest_x::error(404, "NOT_FOUND", "Unknown operation."));
+        auto header = request[http::field::authorization];
+        std::optional<std::string> server;
+        if (request.count(http::field::authorization) == 1 && beast::iequals(header.substr(0,7), "Bearer "))
+            server = services_.server(std::string(header.substr(7)));
+        if (!server) return write_player(quest_x::error(401, "UNAUTHORIZED", "Game server token required."));
+        if (request.method() != http::verb::post)
+            return write_player(quest_x::error(405, "METHOD_NOT_ALLOWED", "Use POST."));
+        if (request.target().find('?') != beast::string_view::npos)
+            return write_player(quest_x::error(400, "INVALID_QUERY_PARAMETERS", "Use the JSON request body."));
+        auto type = request[http::field::content_type];
+        if (!beast::iequals(type.substr(0, type.find(';')), "application/json"))
+            return write_player(quest_x::error(415, "UNSUPPORTED_MEDIA_TYPE", "Use application/json."));
+        if (parser_.content_length().value_or(0) > quest_x::player::bodyLimit) return player_too_large();
+        parser_.body_limit(quest_x::player::bodyLimit);
+        if (parser_.is_done()) return submit_player(*op, *server);
+        stream_.expires_after(std::chrono::seconds(5));
+        http::async_read(stream_, buffer_, parser_,
+            [self = shared_from_this(), op, server = *server](beast::error_code ec, std::size_t) {
+                if (!ec) self->submit_player(*op, server);
+                else if (ec == http::error::body_limit) self->player_too_large();
+                else self->write_player(quest_x::error(400, "INVALID_REQUEST", "Invalid request body."));
+            });
+    }
+
+    void submit_player(const quest_x::player::Operation& op, const std::string& server)
+    {
+        auto parsed = quest_x::player::parse(op, parser_.get().body(), server, services_.cursor_key);
+        if (auto* error = std::get_if<quest_x::Response>(&parsed)) return write_player(*error);
+        auto query = std::get<quest_x::player::Request>(std::move(parsed));
+        const auto submitted = std::chrono::steady_clock::now();
+        struct Outcome {
+            quest_x::Response response;
+            std::chrono::microseconds waited{};
+        };
+        auto complete = [self = shared_from_this(), op, server, character = query.character, submitted]
+                        (bool, Outcome outcome) {
+            auto& result = outcome.response;
+            if (!result.status) result = op.mutation
+                ? quest_x::error(503, "RESULT_UNKNOWN", "Retry the same command ID.")
+                : quest_x::error(503, "DATABASE_UNAVAILABLE", "Journal unavailable.");
+
+            const auto elapsed = std::chrono::steady_clock::now() - submitted;
+            std::ostringstream name;
+            json_string(name, character);
+            log(result.status >= 500, "QuestXPlayer queue_us=", outcome.waited.count(),
+                " operation=", op.name, " character=", name.str(), " server=", server,
+                " status=", result.status, " duration_ms=",
+                std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count(),
+                result.status == 200 && std::string_view(op.name) == "Bootstrap" ? " quests loaded" : "");
+            self->write_player(result);
+        };
+        if (!services_.player_workers->submit<Outcome>(
+            [query = std::move(query), submitted, &key = services_.cursor_key]
+            (const Database& database, Outcome& outcome) {
+                outcome.waited = std::chrono::duration_cast<std::chrono::microseconds>(
+                    std::chrono::steady_clock::now() - submitted);
+                if (outcome.waited >= std::chrono::seconds(3)) {
+                    outcome.response = quest_x::error(503, "DATABASE_BUSY", "Queue deadline exceeded.");
+                    return false;
+                }
+                return database.player(query, outcome.response, key);
+            }, complete)) {
+            complete(false, {quest_x::error(503, "DATABASE_BUSY", "Database busy.")});
+        }
+    }
+
     void read_quest_body()
     {
         if (parser_.is_done()) {
@@ -828,6 +938,9 @@ private:
                     return database.open_quests(name, body);
                 },
                 [self = shared_from_this()](bool success, std::string body) {
+                    std::ostringstream character;
+                    json_string(character, self->identity_->character);
+                    log(!success, "QuestGetOpen character=", character.str(), " status=", success ? 200 : 503);
                     if (success) {
                         self->write_quest(http::status::ok, body);
                     } else {
@@ -902,7 +1015,7 @@ private:
     http::request_parser<http::string_body> parser_;
     Response response_;
     DatabaseWorkers& database_;
-    const auth::Verifier& verifier_;
+    const HttpServices& services_;
     std::optional<auth::Identity> identity_;
     bool loot_replied_ = false;
     std::optional<std::string> loot_id_;
@@ -910,17 +1023,17 @@ private:
     std::chrono::steady_clock::time_point started_ = std::chrono::steady_clock::now();
 };
 
-void accept_connections(tcp::acceptor& acceptor, DatabaseWorkers& database, const auth::Verifier& verifier, MobLimits limits)
+void accept_connections(tcp::acceptor& acceptor, DatabaseWorkers& database, const HttpServices& services, MobLimits limits)
 {
-    acceptor.async_accept([&acceptor, &database, &verifier, limits](beast::error_code error, tcp::socket socket) {
+    acceptor.async_accept([&acceptor, &database, &services, limits](beast::error_code error, tcp::socket socket) {
         if (!error) {
-            std::make_shared<Session>(std::move(socket), database, verifier, limits)->run();
+            std::make_shared<Session>(std::move(socket), database, services, limits)->run();
         } else if (error == net::error::operation_aborted) {
             return;
         } else {
             throw boost::system::system_error(error);
         }
-        accept_connections(acceptor, database, verifier, limits);
+        accept_connections(acceptor, database, services, limits);
     });
 }
 } // namespace
@@ -947,7 +1060,9 @@ int main(int argc, char* argv[])
             return std::cout ? EXIT_SUCCESS : EXIT_FAILURE;
         }
 
-        const auto verifier = auth::make_verifier(required_environment("DARA_API_JWT_SECRET"));
+        const auto user_key = required_environment("DARA_API_JWT_SECRET");
+        const auto server_key = environment("DARA_QUEST_SERVER_JWT_SECRET");
+        if (server_key == user_key) throw std::runtime_error("Quest server requires a separate signing key");
         const auto address = net::ip::address_v4::loopback();
         const auto port = positive_setting("DARA_API_PORT", "8080", 65535);
         const auto workers = positive_setting("DARA_DB_WORKERS", "4", 64);
@@ -956,6 +1071,14 @@ int main(int argc, char* argv[])
         tcp::acceptor acceptor{context, {address, port}};
 
         DatabaseWorkers database_workers(context, database, workers, queue_limit);
+        HttpServices services{auth::make_verifier(user_key), auth::make_server_verifier(server_key), {}, {}};
+        if (services.server) {
+            services.cursor_key = quest_x::player::signCursor(server_key, "derive", "quest-player-v1");
+            const auto player_workers = positive_setting("DARA_QUEST_PLAYER_WORKERS", "8", 64);
+            const auto player_queue = positive_setting("DARA_QUEST_PLAYER_QUEUE_LIMIT", "128", 1024);
+            services.player_workers = std::make_unique<DatabaseWorkers>(context, database, player_workers, player_queue);
+            log(false, "QuestX Player enabled with ", player_workers, " worker(s) and ", player_queue, " waiting slot(s)");
+        }
         net::signal_set signals(context, SIGINT, SIGTERM);
         signals.async_wait([&context](beast::error_code error, int) {
             if (!error) {
@@ -965,7 +1088,7 @@ int main(int argc, char* argv[])
 
         log(false, "DaraApi listening on ", acceptor.local_endpoint(), " with ", workers,
             " database worker(s) and ", queue_limit, " waiting slot(s)");
-        accept_connections(acceptor, database_workers, verifier, MobLimits{});
+        accept_connections(acceptor, database_workers, services, MobLimits{});
         context.run();
     } catch (const std::exception& error) {
         log(true, "DaraApi: ", error.what());

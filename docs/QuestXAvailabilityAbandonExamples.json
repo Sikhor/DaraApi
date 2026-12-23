@@ -1,0 +1,58 @@
+{
+  "GetNPCAvailability": {
+    "success": true,
+    "serverTime": "2026-12-21T17:53:14.400626Z",
+    "revision": "0",
+    "zoneId": " Dungeon: East! ",
+    "nextRefreshAt": null,
+    "questGivers": [
+      {
+        "questGiver": " O'Brien, Jr.! ",
+        "availableCount": 1,
+        "repeatableCount": 0,
+        "minQuestLevel": 7,
+        "minRepeatableLevel": null
+      },
+      {
+        "questGiver": "Dungina",
+        "availableCount": 2,
+        "repeatableCount": 1,
+        "minQuestLevel": 5,
+        "minRepeatableLevel": 10
+      },
+      {
+        "questGiver": "Dungona",
+        "availableCount": 1,
+        "repeatableCount": 1,
+        "minQuestLevel": null,
+        "minRepeatableLevel": 1
+      }
+    ]
+  },
+  "Abandon": {
+    "success": true,
+    "serverTime": "2026-12-21T17:53:14.485638Z",
+    "revision": "2",
+    "nextSequence": "3",
+    "nextExpirationAt": null,
+    "commandId": "46c09269-76b9-4a2c-b26f-19e7c15624cf",
+    "previousRevision": "1",
+    "sequence": "2",
+    "replayed": false,
+    "attemptChanges": [
+      {
+        "attemptId": "9007199254741999",
+        "questId": "Again",
+        "questVersion": 1,
+        "status": "Abandoned",
+        "activeStage": null,
+        "updatedAt": "2026-12-21T17:53:14.485638Z",
+        "finishedAt": "2026-12-21T17:53:14.485638Z",
+        "expiresAt": null,
+        "failureReason": null,
+        "repeatAvailableAt": null
+      }
+    ],
+    "cooldowns": []
+  }
+}

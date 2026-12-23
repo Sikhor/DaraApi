@@ -1,0 +1,534 @@
+{
+  "Bootstrap": {
+    "success": true,
+    "serverTime": "2026-12-21T14:54:38.325400Z",
+    "revision": "0",
+    "nextSequence": "1",
+    "nextExpirationAt": null,
+    "characterName": "Scout",
+    "definitions": [],
+    "attempts": [],
+    "completionFacts": [],
+    "pendingRewards": [],
+    "expiredAttempts": [],
+    "cooldowns": []
+  },
+  "GetForQuestGiver": {
+    "success": true,
+    "serverTime": "2026-12-21T14:54:38.488273Z",
+    "revision": "0",
+    "questGiver": "Dungina",
+    "zoneId": "Dungeon",
+    "quests": [
+      {
+        "questId": "Dummy003",
+        "questVersion": 2,
+        "questName": "Dungeon 4",
+        "questType": " Armor Mission ",
+        "questCategory": "General",
+        "questLevel": 10,
+        "shortDescription": "",
+        "status": "Available",
+        "canStart": true,
+        "reasonCode": "OK",
+        "repeatAvailableAt": null,
+        "missingRequirementGroups": [],
+        "rewards": {
+          "questXP": 100,
+          "guaranteed": [],
+          "selectable": [],
+          "factionRewards": []
+        }
+      },
+      {
+        "questId": "Dummy005",
+        "questVersion": 2,
+        "questName": "Dungeon 5",
+        "questType": " Armor Mission ",
+        "questCategory": "General",
+        "questLevel": 10,
+        "shortDescription": "",
+        "status": "Available",
+        "canStart": true,
+        "reasonCode": "OK",
+        "repeatAvailableAt": null,
+        "missingRequirementGroups": [],
+        "rewards": {
+          "questXP": 100,
+          "guaranteed": [],
+          "selectable": [],
+          "factionRewards": []
+        }
+      },
+      {
+        "questId": "Test1",
+        "questVersion": 2,
+        "questName": "Dungeon 1",
+        "questType": " Armor Mission ",
+        "questCategory": "General",
+        "questLevel": 10,
+        "shortDescription": "",
+        "status": "Available",
+        "canStart": true,
+        "reasonCode": "OK",
+        "repeatAvailableAt": null,
+        "missingRequirementGroups": [],
+        "rewards": {
+          "questXP": 100,
+          "guaranteed": [
+            {
+              "rewardId": "Copper",
+              "order": 1
+            }
+          ],
+          "selectable": [
+            {
+              "rewardId": "Blue",
+              "order": 2
+            }
+          ],
+          "factionRewards": [
+            {
+              "factionId": "SolarEmpire",
+              "reputationChange": "-9007199254740993"
+            }
+          ]
+        }
+      },
+      {
+        "questId": "Test3",
+        "questVersion": 2,
+        "questName": "Dungeon 2",
+        "questType": " Armor Mission ",
+        "questCategory": "General",
+        "questLevel": 10,
+        "shortDescription": "",
+        "status": "Available",
+        "canStart": true,
+        "reasonCode": "OK",
+        "repeatAvailableAt": null,
+        "missingRequirementGroups": [],
+        "rewards": {
+          "questXP": 100,
+          "guaranteed": [],
+          "selectable": [],
+          "factionRewards": []
+        }
+      },
+      {
+        "questId": "Test4",
+        "questVersion": 2,
+        "questName": "Dungeon 3",
+        "questType": " Armor Mission ",
+        "questCategory": "General",
+        "questLevel": 10,
+        "shortDescription": "",
+        "status": "Available",
+        "canStart": true,
+        "reasonCode": "OK",
+        "repeatAvailableAt": null,
+        "missingRequirementGroups": [],
+        "rewards": {
+          "questXP": 100,
+          "guaranteed": [],
+          "selectable": [],
+          "factionRewards": []
+        }
+      }
+    ]
+  },
+  "Start": {
+    "success": true,
+    "serverTime": "2026-12-21T14:54:38.650480Z",
+    "revision": "1",
+    "nextSequence": "2",
+    "nextExpirationAt": "2026-12-21T15:04:38.650480Z",
+    "commandId": "30d8bd1b-a6a4-45f2-a33b-c7049392ffec",
+    "previousRevision": "0",
+    "sequence": "1",
+    "replayed": false,
+    "definition": {
+      "questId": "Test1",
+      "questVersion": 2,
+      "questName": "Dungeon 1",
+      "questType": " Armor Mission ",
+      "questCategory": "General",
+      "questLevel": 10,
+      "questDifficulty": "Normal",
+      "questPriority": 0,
+      "questOrder": null,
+      "questGiver": "Dungina",
+      "questZoneId": "Dungeon",
+      "timelineId": null,
+      "restrictedClass": "Mage",
+      "questDescription": "",
+      "shortDescription": "",
+      "successMsg": "",
+      "completionDescription": "",
+      "failureMessage": "",
+      "rewards": {
+        "questXP": 100,
+        "guaranteed": [
+          {
+            "rewardId": "Copper",
+            "order": 1
+          }
+        ],
+        "selectable": [
+          {
+            "rewardId": "Blue",
+            "order": 2
+          }
+        ],
+        "factionRewards": [
+          {
+            "factionId": "SolarEmpire",
+            "reputationChange": "-9007199254740993"
+          }
+        ]
+      },
+      "journal": {
+        "showInJournal": true,
+        "canAbandon": true,
+        "autoTrack": false
+      },
+      "repeat": {
+        "repeatType": "Never",
+        "repeatCooldownSeconds": 0,
+        "resetTimeUTC": "04:00:00",
+        "resetWeekday": 0
+      },
+      "timing": {
+        "timeLimitSeconds": 600,
+        "allowRetry": false,
+        "retryCooldownSeconds": 0
+      },
+      "availability": {
+        "availabilityType": "Always",
+        "availableFrom": null,
+        "availableUntil": null,
+        "expireOnAvailabilityEnd": false
+      },
+      "group": {
+        "recommendedPlayers": 1,
+        "requiredGroupSize": 1,
+        "canShare": false,
+        "creditPolicy": "Individual",
+        "creditRadius": 0.0,
+        "requireContribution": false
+      },
+      "failure": {
+        "failOnDeath": false,
+        "failOnGroupLeave": false,
+        "failOnZoneLeave": false,
+        "failOnTargetDeath": false,
+        "failureTargetId": "",
+        "failureZoneId": ""
+      },
+      "objectives": [
+        {
+          "questStepId": 1,
+          "stage": 1,
+          "objectiveGroup": 0,
+          "name": "",
+          "description": "",
+          "successMsg": "",
+          "action": "Kill",
+          "targetId": "Spider",
+          "receiverId": "",
+          "zoneId": "Dungeon",
+          "areaId": "Hall",
+          "requiredAmount": 1,
+          "isOptional": false,
+          "isBonus": false,
+          "isHidden": false,
+          "bonusXP": 0,
+          "bonusRewardId": ""
+        }
+      ]
+    },
+    "attempt": {
+      "attemptId": "9007199254741996",
+      "questId": "Test1",
+      "questVersion": 2,
+      "status": "Active",
+      "acceptedAt": "2026-12-21T14:54:38.650480Z",
+      "updatedAt": "2026-12-21T14:54:38.650480Z",
+      "expiresAt": "2026-12-21T15:04:38.650480Z",
+      "activeStage": 1,
+      "objectives": [
+        {
+          "questStepId": 1,
+          "status": "Active",
+          "requiredAmount": 1,
+          "currentAmount": 0,
+          "activationRevision": "1",
+          "completedAt": null
+        }
+      ]
+    },
+    "expiredAttempts": [],
+    "cooldowns": [
+      {
+        "questId": "Test1",
+        "attemptId": "9007199254741996",
+        "reason": "Active",
+        "availableAt": null
+      }
+    ]
+  },
+  "ApplyEvent": {
+    "success": true,
+    "serverTime": "2026-12-21T14:54:38.718889Z",
+    "revision": "2",
+    "nextSequence": "3",
+    "nextExpirationAt": null,
+    "eventId": "18421e02-e334-47a3-9f7b-f09b30282055",
+    "previousRevision": "1",
+    "sequence": "2",
+    "replayed": false,
+    "attemptChanges": [
+      {
+        "attemptId": "9007199254741996",
+        "questId": "Test1",
+        "questVersion": 2,
+        "status": "Completed",
+        "activeStage": null,
+        "updatedAt": "2026-12-21T14:54:38.718889Z",
+        "finishedAt": "2026-12-21T14:54:38.718889Z",
+        "expiresAt": "2026-12-21T15:04:38.650480Z",
+        "failureReason": null,
+        "repeatAvailableAt": null
+      }
+    ],
+    "cooldowns": [
+      {
+        "questId": "Test1",
+        "attemptId": "9007199254741996",
+        "reason": "Completed",
+        "availableAt": null
+      }
+    ],
+    "outcome": "Applied",
+    "objectiveChanges": [
+      {
+        "attemptId": "9007199254741996",
+        "questId": "Test1",
+        "questVersion": 2,
+        "questStepId": 1,
+        "previousAmount": 0,
+        "currentAmount": 1,
+        "requiredAmount": 1,
+        "previousStatus": "Active",
+        "status": "Completed",
+        "activationRevision": "1",
+        "completedAt": "2026-12-21T14:54:38.718889Z"
+      }
+    ],
+    "completionChanges": [
+      {
+        "questId": "Test1",
+        "completionCount": "1",
+        "lastCompletedAt": "2026-12-21T14:54:38.718889Z"
+      }
+    ],
+    "rewardChanges": [
+      {
+        "grantId": "72025044-fd4e-11f1-927c-0201af3e5d86",
+        "attemptId": "9007199254741996",
+        "questId": "Test1",
+        "questVersion": 2,
+        "kind": "XP",
+        "rewardId": "",
+        "amount": "100",
+        "status": "PendingDelivery",
+        "choiceIds": []
+      },
+      {
+        "grantId": "72025719-fd4e-11f1-927c-0201af3e5d86",
+        "attemptId": "9007199254741996",
+        "questId": "Test1",
+        "questVersion": 2,
+        "kind": "Guaranteed",
+        "rewardId": "Copper",
+        "amount": "1",
+        "status": "PendingDelivery",
+        "choiceIds": []
+      },
+      {
+        "grantId": "7202640a-fd4e-11f1-927c-0201af3e5d86",
+        "attemptId": "9007199254741996",
+        "questId": "Test1",
+        "questVersion": 2,
+        "kind": "Choice",
+        "rewardId": "",
+        "amount": "1",
+        "status": "AwaitingChoice",
+        "choiceIds": [
+          "Blue"
+        ]
+      },
+      {
+        "grantId": "720270b6-fd4e-11f1-927c-0201af3e5d86",
+        "attemptId": "9007199254741996",
+        "questId": "Test1",
+        "questVersion": 2,
+        "kind": "Faction",
+        "rewardId": "SolarEmpire",
+        "amount": "-9007199254740993",
+        "status": "PendingDelivery",
+        "choiceIds": []
+      }
+    ],
+    "ignoredCandidates": []
+  },
+  "lockedAcceptance": {
+    "success": false,
+    "errorCode": "QUEST_REQUIREMENTS_MISSING",
+    "message": "Quest command rejected.",
+    "currentRevision": "0",
+    "nextSequence": "1",
+    "retryable": false,
+    "recovery": "None"
+  },
+  "duplicateAcceptance": {
+    "success": true,
+    "serverTime": "2026-12-21T14:54:38.650480Z",
+    "revision": "1",
+    "nextSequence": "2",
+    "nextExpirationAt": "2026-12-21T15:04:38.650480Z",
+    "commandId": "30d8bd1b-a6a4-45f2-a33b-c7049392ffec",
+    "previousRevision": "0",
+    "sequence": "1",
+    "replayed": true,
+    "definition": {
+      "questId": "Test1",
+      "questVersion": 2,
+      "questName": "Dungeon 1",
+      "questType": " Armor Mission ",
+      "questCategory": "General",
+      "questLevel": 10,
+      "questDifficulty": "Normal",
+      "questPriority": 0,
+      "questOrder": null,
+      "questGiver": "Dungina",
+      "questZoneId": "Dungeon",
+      "timelineId": null,
+      "restrictedClass": "Mage",
+      "questDescription": "",
+      "shortDescription": "",
+      "successMsg": "",
+      "completionDescription": "",
+      "failureMessage": "",
+      "rewards": {
+        "questXP": 100,
+        "guaranteed": [
+          {
+            "rewardId": "Copper",
+            "order": 1
+          }
+        ],
+        "selectable": [
+          {
+            "rewardId": "Blue",
+            "order": 2
+          }
+        ],
+        "factionRewards": [
+          {
+            "factionId": "SolarEmpire",
+            "reputationChange": "-9007199254740993"
+          }
+        ]
+      },
+      "journal": {
+        "showInJournal": true,
+        "canAbandon": true,
+        "autoTrack": false
+      },
+      "repeat": {
+        "repeatType": "Never",
+        "repeatCooldownSeconds": 0,
+        "resetTimeUTC": "04:00:00",
+        "resetWeekday": 0
+      },
+      "timing": {
+        "timeLimitSeconds": 600,
+        "allowRetry": false,
+        "retryCooldownSeconds": 0
+      },
+      "availability": {
+        "availabilityType": "Always",
+        "availableFrom": null,
+        "availableUntil": null,
+        "expireOnAvailabilityEnd": false
+      },
+      "group": {
+        "recommendedPlayers": 1,
+        "requiredGroupSize": 1,
+        "canShare": false,
+        "creditPolicy": "Individual",
+        "creditRadius": 0.0,
+        "requireContribution": false
+      },
+      "failure": {
+        "failOnDeath": false,
+        "failOnGroupLeave": false,
+        "failOnZoneLeave": false,
+        "failOnTargetDeath": false,
+        "failureTargetId": "",
+        "failureZoneId": ""
+      },
+      "objectives": [
+        {
+          "questStepId": 1,
+          "stage": 1,
+          "objectiveGroup": 0,
+          "name": "",
+          "description": "",
+          "successMsg": "",
+          "action": "Kill",
+          "targetId": "Spider",
+          "receiverId": "",
+          "zoneId": "Dungeon",
+          "areaId": "Hall",
+          "requiredAmount": 1,
+          "isOptional": false,
+          "isBonus": false,
+          "isHidden": false,
+          "bonusXP": 0,
+          "bonusRewardId": ""
+        }
+      ]
+    },
+    "attempt": {
+      "attemptId": "9007199254741996",
+      "questId": "Test1",
+      "questVersion": 2,
+      "status": "Active",
+      "acceptedAt": "2026-12-21T14:54:38.650480Z",
+      "updatedAt": "2026-12-21T14:54:38.650480Z",
+      "expiresAt": "2026-12-21T15:04:38.650480Z",
+      "activeStage": 1,
+      "objectives": [
+        {
+          "questStepId": 1,
+          "status": "Active",
+          "requiredAmount": 1,
+          "currentAmount": 0,
+          "activationRevision": "1",
+          "completedAt": null
+        }
+      ]
+    },
+    "expiredAttempts": [],
+    "cooldowns": [
+      {
+        "questId": "Test1",
+        "attemptId": "9007199254741996",
+        "reason": "Active",
+        "availableAt": null
+      }
+    ]
+  }
+}

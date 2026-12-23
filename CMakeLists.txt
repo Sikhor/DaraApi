@@ -28,11 +28,31 @@ target_include_directories(QuestXAdmin PUBLIC src PRIVATE "${MYSQL_CONNECTOR_INC
 target_link_libraries(QuestXAdmin PRIVATE Boost::boost "${MYSQL_CONNECTOR_LIBRARY}" "${JSON_C_LIBRARY}")
 target_link_libraries(DaraApi PRIVATE QuestXAdmin)
 
+add_library(QuestXPlayer STATIC
+    src/quest_x_player_controller.cpp
+    src/quest_x_player_repository.cpp
+    src/quest_x_player_json.cpp)
+target_compile_features(QuestXPlayer PUBLIC cxx_std_17)
+target_include_directories(QuestXPlayer PUBLIC src "${MYSQL_CONNECTOR_INCLUDE_DIR}" "${JSON_C_INCLUDE_DIR}")
+target_link_libraries(QuestXPlayer PRIVATE QuestXAdmin OpenSSL::Crypto "${MYSQL_CONNECTOR_LIBRARY}" "${JSON_C_LIBRARY}")
+target_link_libraries(DaraApi PRIVATE QuestXPlayer)
+
 include(CTest)
 if(BUILD_TESTING)
     add_executable(QuestXAdminTests tests/quest_x_admin_tests.cpp)
     target_link_libraries(QuestXAdminTests PRIVATE QuestXAdmin)
     add_test(NAME QuestXAdminUnit COMMAND QuestXAdminTests)
+
+    add_executable(QuestXPlayerTests tests/quest_x_player_tests.cpp)
+    target_link_libraries(QuestXPlayerTests PRIVATE QuestXPlayer)
+    add_test(NAME QuestXPlayerUnit COMMAND QuestXPlayerTests)
+
+    option(QUEST_X_PLAYER_INTEGRATION "Run player HTTP tests with a private local MySQL instance" OFF)
+    if(QUEST_X_PLAYER_INTEGRATION)
+        find_package(Python3 REQUIRED COMPONENTS Interpreter)
+        add_test(NAME QuestXPlayerHttp COMMAND "${Python3_EXECUTABLE}" -B
+                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_quest_x_player.py" $<TARGET_FILE:DaraApi>)
+    endif()
 
     option(MOB_CATALOG_INTEGRATION "Run mob HTTP tests with a private local MySQL instance" OFF)
     if(MOB_CATALOG_INTEGRATION)
