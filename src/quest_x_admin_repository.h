@@ -12,6 +12,8 @@ LootSystemStatus callLootSystem(sql::Statement&, LootOperation);
 MobLootOverview read(sql::Statement&, const GetMobLootOverview&);
 QuestXAdminReferenceData read(sql::Statement&, const GetReferenceData&);
 std::optional<std::string> validate(sql::Statement&, const ValidateQuest&);
+SaveImpact preview(sql::Statement&, const SaveQuest&, const std::string& actor);
+MigrationResult migrate(sql::Statement&, const SaveQuest&, const std::string& actor);
 SaveResult save(sql::Statement&, const SaveQuest&, const std::string& actor);
 QuestXAdminQuest setEnabled(sql::Statement&, const SetEnabled&, const std::string& actor);
 }

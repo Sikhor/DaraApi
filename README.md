@@ -144,7 +144,7 @@ and `sp_RefreshLootSystem` procedures. Check status before retrying an uncertain
 ## QuestXAdmin API
 
 The [QuestXAdmin contract](docs/QuestXAdmin.md) covers GET `GetQuests`, `GetQuestTree`, `GetQuest`,
-`GetReferenceData`, [GetMobLootOverview](docs/QuestXAdmin.md#get-apiquestxadmingetmoblootoverview), `GetVersions` and `GetVersion` and POST `ValidateQuest`, `SaveQuest` and `SetEnabled` under
+`GetReferenceData`, [GetMobLootOverview](docs/QuestXAdmin.md#get-apiquestxadmingetmoblootoverview), `GetVersions` and `GetVersion` and POST `ValidateQuest`, `SaveQuest`, [`PreviewSaveImpact`, `SaveQuestWithMigration`](docs/QuestXMigration.md) and `SetEnabled` under
 `/api/QuestXAdmin/`.
 They require the signed `quest_admin` role. Set `DARA_QUEST_ADMIN_ACTOR` to a nonblank service label of up
 to 255 characters (default `DaraApi`) for audit records. Quest writers share this label.
@@ -153,6 +153,9 @@ The MySQL account needs EXECUTE on
 `sp_QuestAdminSave`, `sp_QuestAdminSetEnabled`, `sp_QuestGetVersions`,
 `sp_QuestGetVersion` and `sp_QuestGetRewards`, plus SELECT on
 `Timeline`. The legacy quest endpoint keeps its existing permissions.
+The migration routes additionally require EXECUTE on `sp_QuestAdminPreviewSaveImpact`
+and `sp_QuestAdminSaveWithMigration` once Windows supplies them. The integration
+suite loads test doubles for those two procedures only in its disposable database.
 
 Run unit tests after `make build` with `ctest --test-dir build --output-on-failure`.
 For HTTP integration tests, run `python3 tests/test_quest_x_admin.py build/DaraApi`

@@ -1,5 +1,7 @@
 # QuestXAdmin API
 
+See [PreviewSaveImpact and SaveQuestWithMigration](QuestXMigration.md) for the two migration POST contracts and Windows SQL dependencies.
+
 Remote clients must use HTTPS through Apache. DaraApi accepts HTTP only on loopback.
 
 The eight read endpoints accept GET requests with UTF-8 URL-encoded query parameters and no body.

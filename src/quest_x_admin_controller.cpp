@@ -140,16 +140,42 @@ Route route(std::string_view target, bool get)
 
 bool writePath(std::string_view path)
 {
-    return path == refreshPath || path == "/api/QuestXAdmin/SaveQuest" || path == "/api/QuestXAdmin/ValidateQuest" ||
+    return path == previewPath || path == migrationPath || path == refreshPath ||
+           path == "/api/QuestXAdmin/SaveQuest" || path == "/api/QuestXAdmin/ValidateQuest" ||
            path == "/api/QuestXAdmin/SetEnabled";
 }
 
 namespace {
+// json-c keeps only the last occurrence of a key. Reject ambiguous publications
+// before removing audit fields or applying the default progress policy.
+size_t memberCount(std::string_view json)
+{
+    bool quoted = false;
+    size_t count = 0;
+    for (size_t i = 0; i < json.size(); ++i) {
+        if (quoted && json[i] == '\\') ++i;
+        else if (json[i] == '"') quoted = !quoted;
+        else if (!quoted && json[i] == ':') ++count;
+    }
+    return count;
+}
+
 bool textField(json_object* value, unsigned limit)
 {
     return json_object_is_type(value, json_type_string) &&
            std::strlen(json_object_get_string(value)) == size_t(json_object_get_string_len(value)) &&
            validText(json_object_get_string(value), limit);
+}
+
+bool requestUuid(std::string_view id)
+{
+    if (id.size() != 36 || id == "00000000-0000-0000-0000-000000000000") return false;
+    for (size_t i = 0; i < id.size(); ++i) {
+        const bool dash = i == 8 || i == 13 || i == 18 || i == 23;
+        if (dash ? id[i] != '-' : std::string_view("0123456789abcdef").find(id[i]) == id.npos)
+            return false;
+    }
+    return true;
 }
 
 void factionWarnings(json_object* array, const char* path, std::vector<std::string>& warnings)
@@ -174,6 +200,10 @@ Route parseWrite(std::string_view path, const std::string& body)
         json_tokener_get_parse_end(parser.get()) != body.size() ||
         !json_object_is_type(root.get(), json_type_object))
         return error(400, "INVALID_REQUEST", "Expected a JSON object.");
+
+    if ((path == previewPath || path == migrationPath) &&
+        memberCount(body) != memberCount(json_object_to_json_string_ext(root.get(), JSON_C_TO_STRING_PLAIN)))
+        return error(400, "INVALID_REQUEST", "Duplicate JSON fields are not allowed.");
 
     if (path == refreshPath) {
         if (json_object_object_length(root.get()) != 0)
@@ -216,6 +246,26 @@ Route parseWrite(std::string_view path, const std::string& body)
         return error(400, "INVALID_CHANGE_COMMENT", "Use a change comment of at most 2048 characters.");
     SaveQuest save{std::move(payload), static_cast<std::uint32_t>(json_object_get_uint64(version)), {}};
     if (comment) save.changeComment = json_object_get_string(comment);
+    if (path == previewPath) save.operation = PreviewSaveImpact{};
+    if (path == migrationPath) {
+        if (!save.expectedVersion)
+            return error(400, "EXPECTED_VERSION_REQUIRED", "Provide a positive expectedVersion.");
+        auto field = [&](const char* key, unsigned limit, const char* fallback = "") -> std::string {
+            json_object* value = nullptr;
+            if (!json_object_object_get_ex(root.get(), key, &value)) return fallback;
+            return textField(value, limit) ? json_object_get_string(value) : "";
+        };
+        MigrationOptions options{field("migrationPolicy", 32), field("changedTargetProgress", 16, "Reset"),
+                                 field("impactToken", 255), field("requestId", 36)};
+        if ((options.policy != "FutureAttemptsOnly" && options.policy != "UpdateActive" &&
+             options.policy != "ResetActive") ||
+            (options.changedTargetProgress != "Reset" &&
+             !(options.policy == "UpdateActive" && options.changedTargetProgress == "Preserve")))
+            return error(422, "MIGRATION_POLICY_INVALID", "Invalid migration policy or target progress choice.");
+        if (options.impactToken.empty() || !requestUuid(options.requestId))
+            return error(400, "INVALID_REQUEST", "Provide an impact token and a canonical nonzero request UUID.");
+        save.operation = std::move(options);
+    }
     return Query{std::move(save)};
 }
 } // namespace quest_x

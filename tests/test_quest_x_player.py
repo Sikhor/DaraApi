@@ -83,6 +83,8 @@ def mock_sql(schema, operations):
                           QuestId="CONCAT('Q',q.n)", QuestVersion='3', QuestStepId='s.n',
                           AttemptId=f'({BIG}-q.n+1)', QuestName="'Recover armor'",
                           QuestType="IF(q.n=1,' Armor Mission ','Weapon Mission')",
+                          QuestImageId="CASE pCharacterName WHEN 'Empty' THEN '' WHEN 'NullImage' THEN NULL "
+                                       "WHEN 'Exact' THEN ' MiXeD_雪 ' ELSE 'T_QuestX_MS_Litter' END",
                           QuestCategory="'Story'", RequiredAmount='3', CurrentAmount='2',
                           ObjectiveStatus="IF(s.n=1,'Completed','Active')",
                           Status="'Active'", IsHidden='1', RewardType="'Guaranteed'",
@@ -155,10 +157,11 @@ def check_snapshot(send):
     assert re.fullmatch(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z',d['serverTime'])
     assert d['revision']=='9007199254740994' and d['nextSequence']=='9007199254740993'
     definition, = d['definitions']
-    keys(definition,'questId questVersion questName questType questCategory questLevel shortDescription '
+    keys(definition,'questId questVersion questName questType questImageId questCategory questLevel shortDescription '
          'questDifficulty questPriority questOrder questGiver questZoneId timelineId restrictedClass '
          'questDescription successMsg completionDescription failureMessage journal repeat timing '
          'availability group failure objectives rewards')
+    assert definition['questImageId'] == ''
     assert (definition['questId'],definition['questVersion'],definition['questName'])==('Journal',1,'Accepted')
     keys(definition['journal'],'showInJournal canAbandon autoTrack')
     keys(definition['repeat'],'repeatType repeatCooldownSeconds resetTimeUTC resetWeekday')
@@ -390,6 +393,108 @@ def check_events(send, port):
     assert expired['ignoredCandidates']==[dict(attemptId=overdue['attemptId'],questStepId=2,reasonCode='EXPIRED')]
 
 
+def check_migration_recovery(port, sql):
+    """Simulate committed admin changes, exercising real Bootstrap and ApplyEvent."""
+    auth = token()
+
+    def send(route, payload, status=200):
+        return json.loads(request(port, route, payload, auth, status))
+
+    def snapshot(name, version, revision, sequence, amount, activation):
+        data = send('Bootstrap', dict(characterName=name))
+        assert (data['revision'], data['nextSequence']) == (str(revision), str(sequence))
+        definition, = data['definitions']
+        attempt, = data['attempts']
+        for row in (definition, attempt):
+            assert (row['questId'], row['questVersion']) == ('Migration', version)
+        assert definition['questName'] == f'Hunt {version}'
+        objective, = definition['objectives']
+        progress, = attempt['objectives']
+        assert objective['name'] == f'Hunt spiders {version}'
+        assert objective['targetId'] == 'Spider' and objective['action'] == 'Kill'
+        assert objective['questStepId'] == progress['questStepId'] == 1
+        assert objective['requiredAmount'] == progress['requiredAmount'] == 5
+        assert progress['status'] == 'Active' and progress['currentAmount'] == amount
+        assert progress['activationRevision'] == str(activation)
+        candidate = dict(attemptId=attempt['attemptId'], questId=attempt['questId'],
+                         questVersion=version, questStepId=1, activationRevision=str(activation))
+        return dict(characterName=name, eventId=str(uuid.uuid4()), sequence=data['nextSequence'],
+                    expectedRevision=data['revision'], action='Kill', targetId='Spider', quantity=1,
+                    receiverId='', zoneId='Station', areaId='Mine', occurredAt=data['serverTime'],
+                    sourceTransactionId='', candidates=[candidate])
+
+    sql("""
+        INSERT INTO Quests(QuestId,QuestVersion,QuestName,QuestDescription,SuccessMsg,QuestReqId,
+            QuestGiver,QuestZoneId,RestrictedClass,QuestDevStatus)
+        VALUES ('Migration',1,'Hunt 1','','','','NPC','Station','','Ready');
+        INSERT INTO QuestVersions(QuestId,QuestVersion,QuestName,SuccessMsg,QuestReqId,QuestGiver,
+            QuestZoneId,RestrictedClass,QuestDevStatus,RepeatType,RepeatCooldownSeconds,ResetTimeUTC,
+            ResetWeekday,TimeLimitSeconds,AllowRetry,RetryCooldownSeconds,QuestXP)
+        SELECT 'Migration',v,CONCAT('Hunt ',v),'','','NPC','Station','','Ready','Cooldown',3600,
+            '04:00:00',0,0,1,600,100 FROM (SELECT 1 v UNION ALL SELECT 2) versions;
+        INSERT INTO QuestStepVersions(QuestId,QuestVersion,QuestStepId,QuestStepOrder,QuestStepName,Action,ItemName,
+            NeededItems,QuestStepZoneId,QuestStepArea)
+        SELECT QuestId,QuestVersion,1,1,CONCAT('Hunt spiders ',QuestVersion),'Kill','Spider',5,'Station','Mine'
+        FROM QuestVersions WHERE QuestId='Migration';
+        INSERT INTO CharacterQuestState(CharacterName,Revision,NextSequence)
+        VALUES ('Pinned',10,1),('Updated',10,1),('Reset',10,1);
+        INSERT INTO CharacterQuests(CharacterName,QuestId,QuestVersion,Status,AcceptedAt)
+        SELECT CharacterName,'Migration',1,'Active','2025-01-01' FROM CharacterQuestState
+        WHERE CharacterName IN ('Pinned','Updated','Reset');
+        INSERT INTO CharacterQuestSteps(CharacterQuestId,QuestStepId,RequiredAmount,CurrentAmount,
+            ObjectiveStatus,ActivationRevision)
+        SELECT Id,1,5,0,'Active',10 FROM CharacterQuests WHERE QuestId='Migration';
+    """)
+    cached = {}
+    for name in ('Pinned', 'Updated', 'Reset'):
+        first = snapshot(name, 1, 10, 1, 0, 10)
+        receipt = send('ApplyEvent', first)
+        assert receipt['outcome'] == 'Applied' and not receipt['replayed']
+        cached[name] = first, receipt, snapshot(name, 1, 11, 2, 1, 10)
+
+    # Model the three player-visible outcomes. Reuse the step ID and target so
+    # only identity checks can prevent a stale Kill from earning credit.
+    sql("""
+        START TRANSACTION;
+        UPDATE Quests SET QuestVersion=2, QuestName='Hunt 2' WHERE QuestId='Migration';
+        UPDATE CharacterQuestState SET Revision=Revision+1 WHERE CharacterName IN ('Updated','Reset');
+        UPDATE CharacterQuests c JOIN CharacterQuestSteps p ON p.CharacterQuestId=c.Id
+        SET c.QuestVersion=2, p.CurrentAmount=IF(c.CharacterName='Reset',0,p.CurrentAmount),
+            p.ActivationRevision=IF(c.CharacterName='Reset',12,p.ActivationRevision)
+        WHERE c.QuestId='Migration' AND c.CharacterName IN ('Updated','Reset');
+        COMMIT;
+    """)
+    snapshot('Pinned', 1, 11, 2, 1, 10)
+    assert send('ApplyEvent', cached['Pinned'][2])['outcome'] == 'Applied'
+    for name, amount, activation in [('Updated', 1, 10), ('Reset', 0, 12)]:
+        first, receipt, queued = cached[name]
+        assert send('ApplyEvent', first) == dict(receipt, replayed=True)
+        conflict = send('ApplyEvent', queued, 409)
+        keys(conflict, 'success errorCode message currentRevision nextSequence retryable recovery')
+        assert conflict['success'] is False and conflict['errorCode'] == 'REVISION_CONFLICT'
+        assert conflict['retryable'] is True and conflict['recovery'] == 'Bootstrap'
+        assert (conflict['currentRevision'], conflict['nextSequence']) == ('12', '2')
+        refreshed = snapshot(name, 2, 12, 2, amount, activation)
+        # A definitive rejection left no receipt. Keep the original candidates.
+        retry = dict(queued, expectedRevision=refreshed['expectedRevision'])
+        stale = send('ApplyEvent', retry)
+        assert stale['outcome'] == 'NoMatch' and stale['revision'] == '12'
+        assert stale['nextSequence'] == '3' and not stale['objectiveChanges']
+        assert stale['ignoredCandidates'] == [dict(attemptId=queued['candidates'][0]['attemptId'],
+                                                   questStepId=1, reasonCode='STALE_CANDIDATE')]
+        assert send('ApplyEvent', retry) == dict(stale, replayed=True)
+        fresh = snapshot(name, 2, 12, 3, amount, activation)
+        if name == 'Reset':
+            # Isolate the activation guard even with a matching version.
+            old = dict(fresh['candidates'][0], activationRevision='10')
+            ignored = send('ApplyEvent', dict(fresh, candidates=[old]))
+            assert ignored['ignoredCandidates'][0]['reasonCode'] == 'STALE_CANDIDATE'
+            fresh = snapshot(name, 2, 12, 4, amount, activation)
+        applied = send('ApplyEvent', fresh)
+        assert applied['outcome'] == 'Applied' and applied['revision'] == '13'
+        snapshot(name, 2, 13, int(fresh['sequence'])+1, amount+1, activation)
+
+
 def check(port, log):
     auth = token()
     def send(op, data, status=200, **kw):
@@ -530,6 +635,25 @@ def benchmark(port, sql, samples, log):
     print(dict(queue_p50_p95_p99_ms=queue,clients=clients,requests=len(results),errors=results.count(None),p50_p95_p99_ms=pct,
                calls=count,commands=commands,connections=connections,bytes_range=[min(sizes),max(sizes)]),flush=True)
     assert len(times)==len(results)==count==len(waits)
+
+
+def check_banner_images(port):
+    """Appended Windows column. The unmodified procedure suite covers missing columns."""
+    auth = token()
+    for name, image in [('Banner', 'T_QuestX_MS_Litter'), ('Exact', ' MiXeD_雪 '),
+                        ('Empty', ''), ('NullImage', '')]:
+        base = dict(characterName=name)
+        npc_args = dict(base, questGiver='Guide', zoneId='Station')
+        command = dict(npc_args, commandId=str(uuid.uuid4()), sequence='301',
+                       expectedRevision='1042', questId='Q1', offeredVersion=3)
+        bootstrap = json.loads(request(port, 'Bootstrap', base, auth))
+        offers = json.loads(request(port, 'GetForQuestGiver', dict(npc_args, includeLocked=True), auth))
+        start = json.loads(request(port, 'Start', command, auth))
+        definition, = bootstrap['definitions']
+        offer, = offers['quests']
+        for row in (definition, offer, start['definition']):
+            assert row['questImageId'] == image, row
+        assert 'questImageId' not in start['attempt']
 
 
 def check_npc_doubles(port):
@@ -813,9 +937,10 @@ def check_npc(port, sql, examples, requests):
     assert {q['questId'] for q in eligible['quests']}=={'Test1','Test3','Test4','Dummy003','Dummy005'}
     assert eligible['quests']==[q for q in all_rows if q['canStart']]
     for q in all_rows:
-        keys(q,'questId questVersion questName questType questCategory questLevel shortDescription '
+        keys(q,'questId questVersion questName questType questImageId questCategory questLevel shortDescription '
              'status canStart reasonCode repeatAvailableAt missingRequirementGroups rewards')
         keys(q['rewards'],'questXP guaranteed selectable factionRewards')
+        assert q['questImageId'] == ''
         assert q['questType']==' Armor Mission ' and q['questLevel']==10
         assert type(q['canStart']) is bool and type(q['questVersion']) is int
         assert q['missingRequirementGroups']==([] if q['canStart'] else [2])
@@ -846,6 +971,7 @@ def check_npc(port, sql, examples, requests):
     keys(started,'success serverTime revision previousRevision nextSequence nextExpirationAt '
          'commandId sequence replayed definition attempt expiredAttempts cooldowns')
     assert started['revision']=='1' and started['nextSequence']=='2' and not started['replayed']
+    assert started['definition']['questImageId'] == ''
     attempt = started['attempt']
     progress, = attempt['objectives']
     step, = started['definition']['objectives']
@@ -967,7 +1093,7 @@ SET GLOBAL time_zone='+05:00';
     pending = ('Fail','ClaimReward','ReconcileTimers','GetCompleted','GetHistory')
     setup += '\n'.join(mock_sql('test_qx_player',pending))
     setup += '\nCREATE DATABASE test_qx_doubles; USE test_qx_doubles;\n'
-    setup += '\n'.join(mock_sql('test_qx_doubles',('Abandon','GetNPCAvailability')))
+    setup += '\n'.join(mock_sql('test_qx_doubles',('Abandon','GetNPCAvailability','Bootstrap','GetForQuestGiver','Start')))
     subprocess.run(mysql,input=setup+'\n',text=True,check=True)
     with player_api(sock,args,password,'test_qx_player') as (port,log):
         check(port, log)
@@ -978,6 +1104,7 @@ SET GLOBAL time_zone='+05:00';
         assert sql("SELECT COUNT(*) FROM test_qx_player.QuestXLootCredits WHERE CharacterName='Pilot'")=='4'
         assert sql("SELECT COUNT(*) FROM test_qx_player.CharacterQuestHistory WHERE CharacterName='Pilot'")=='1'
         check_npc(port, lambda stmt: sql('USE test_qx_player; '+stmt), args.examples, args.requests)
+        check_migration_recovery(port, lambda stmt: sql('USE test_qx_player; '+stmt))
         connections = int(sql("SELECT CURRENT_CONNECTIONS FROM performance_schema.users WHERE USER='qx_player'"))
         assert 0 < connections <= args.workers
         print('Private player connections', connections)
@@ -988,6 +1115,7 @@ SET GLOBAL time_zone='+05:00';
             check_https(port,token(),args.https)
     with player_api(sock,args,password,'test_qx_doubles') as (port,_):
         check_npc_doubles(port)
+        check_banner_images(port)
 
 
 @contextmanager

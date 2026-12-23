@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from contextlib import contextmanager
 from urllib.parse import quote
 from decimal import Decimal
@@ -60,12 +61,12 @@ def check(port, sql):
         conn.request('POST' if body is not None else 'GET', PREFIX + path if admin else path, body, headers)
         response = conn.getresponse()
         data = json.loads(response.read(), parse_float=parse_float)
-        assert response.status == status, (path, response.status, data)
+        assert response.status in (status if isinstance(status, tuple) else (status,)), (path, response.status, data)
         if status == 401:
             assert response.getheader('WWW-Authenticate') == 'Bearer'
         if admin:
             assert response.getheader('Cache-Control') == 'no-store'
-            assert data['success'] is (200 <= status < 300)
+            assert data['success'] is (200 <= response.status < 300)
         return data
 
     overview = 'GetMobLootOverview'
@@ -229,7 +230,9 @@ def check(port, sql):
     post('SetEnabled', {'questId': 'missing', 'isEnabled': False}, 404)
     post('SetEnabled', {'questId': 'Second', 'isEnabled': 1}, 400)
     post('SaveQuest', {'quest': q}, 400)
-    draft = dict(q, questId='TestWrite', modifiedBy='Forged', createdBy='Forged')
+    assert q['questImageId'] == ''
+    banner = 'T_QuestX_MS_Litter'
+    draft = dict(q, questId='TestWrite', modifiedBy='Forged', createdBy='Forged', questImageId=banner)
     del draft['isEnabled']
     create = dict(quest=draft, expectedVersion=0, changeComment='Outer', moderator='Forged')
     validation = post('ValidateQuest', create)
@@ -240,6 +243,7 @@ def check(port, sql):
     assert created['questVersion'] == 1 and created['modifiedAt'].endswith('Z')
     assert post('SaveQuest', create, 409)['errorCode'] == 'QUEST_ALREADY_EXISTS'
     first = load()
+    assert first['questImageId'] == banner
     assert first['isEnabled'] and first['createdBy'] == first['publishedBy'] == 'TestService'
     assert first['changeComment'] == 'Outer'
     # The legacy gameplay procedure only accepts simple objectives.
@@ -345,15 +349,18 @@ def check(port, sql):
 
     # Deliberately change every child result set to catch accidental current-version reads.
     revised = deepcopy(latest)
+    revised['questImageId'] = ''
     revised['steps'][0]['neededItems'] = 7
     revised['requirements'] = []
     revised['rewards'] = dict(guaranteed=[], selectable=[], factionRewards=[])
     post('SaveQuest', dict(quest=revised, expectedVersion=3))
+    assert load()['questImageId'] == snapshot(4)['questImageId'] == ''
     assert snapshot(4)['rewards'] == revised['rewards']
     assert snapshot(1) == original_snapshot
     restored = post('SaveQuest', dict(quest=original_snapshot, expectedVersion=4,
                                       changeComment='Restore version 1'))
     assert restored['questVersion'] == 5
+    assert load()['questImageId'] == snapshot(5)['questImageId'] == banner
     assert [v['questVersion'] for v in history()['versions']] == [5, 4, 3, 2, 1]
     assert snapshot(1) == original_snapshot and snapshot(4)['steps'] == revised['steps']
     restored_snapshot = snapshot(5)
@@ -395,6 +402,126 @@ def check(port, sql):
     ]
     assert request('/ready') == {'status': 'ok'}
 
+    check_migration(request, post, sql, q)
+
+
+def check_migration(request, post, sql, quest):
+    preview = 'PreviewSaveImpact'
+    save = 'SaveQuestWithMigration'
+    for route in (preview, save):
+        request(route, 401, '{}', token=None)
+        request(route, 403, '{}', token=bearer())
+        request(route, 405)
+        request(route, 415, '{}', 'text/plain')
+        request(route, 400, '{')
+        request(route+'?moderator=Fake', 400, '{}')
+        request(route, 413, b'', extra={'Content-Length': str(1024*1024+1), 'Expect': '100-continue'})
+        for bad in [dict(quest=[]), dict(quest=quest, expectedVersion=True),
+                    dict(quest=quest, expectedVersion=3, changeComment='a'*2049)]:
+            post(route, bad, 400)
+
+    def draft(name):
+        return dict(quest=dict(quest, questId=name, moderator='Fake', modifiedBy='Fake'),
+                    expectedVersion=3, moderator='Fake', changeComment="Fix '雪'")
+
+    def publication(name, policy='UpdateActive'):
+        body = draft(name)
+        impact = post(preview, body)
+        assert impact['questId'] == name and impact['currentVersion'] == 3 and impact['proposedVersion'] == 4
+        return dict(body, migrationPolicy=policy, impactToken=impact['impactToken'], requestId=str(uuid.uuid4()))
+
+    empty = post(preview, draft('Empty'))
+    assert empty['activeAttemptCount'] == empty['activeCharacterCount'] == 0
+    assert empty['versions'] == empty['changes'] == empty['warnings'] == []
+    blocked = post(preview, draft('Blocked'))
+    assert blocked == dict(success=True, questId='Blocked', currentVersion=3, proposedVersion=4,
+        activeCharacterCount=20, activeAttemptCount=20, compatibleAttemptCount=15, incompatibleAttemptCount=5,
+        affectedProgressCount=7, canUpdateActive=False, canResetActive=True, impactToken=blocked['impactToken'],
+        versions=[dict(questVersion=3, activeAttemptCount=15, compatible=True),
+                  dict(questVersion=1, activeAttemptCount=5, compatible=False)],
+        changes=[dict(questStepId=2, changeType='NewChangeKind', oldTargetId='', newTargetId='雪',
+                      sourceVersion=3, affectedAttemptCount=15, canPreserveProgress=True)],
+        warnings=['Older version'])
+    assert blocked['canUpdateActive'] is False and blocked['canResetActive'] is True
+    assert blocked['versions'][1]['compatible'] is False and blocked['changes'][0]['canPreserveProgress'] is True
+    for name, status, code in [('Missing',404,'QUEST_NOT_FOUND'), ('Invalid',422,'INVALID_QUEST_STEP'),
+                               ('Malformed',500,'INTERNAL_ERROR'), ('Extra',500,'INTERNAL_ERROR')]:
+        assert post(preview, draft(name), status)['errorCode'] == code
+    bad = publication('Blocked')
+    assert post(save, bad, 409)['errorCode'] == 'MIGRATION_INCOMPATIBLE'
+    for route in (preview, save):
+        conflict = post(route, dict(bad, expectedVersion=2), 409)
+        assert conflict['errorCode'] == 'QUEST_VERSION_CONFLICT' and conflict['expectedVersion'] == 2
+    for key, values, status in [
+        ('expectedVersion',[0,-1,'3',None],400),
+        ('requestId',['',None,1,'0'*36,'00000000-0000-0000-0000-000000000000',bad['requestId'].replace('-','')],400),
+        ('impactToken',['',None,True,'雪'*256],400),
+        ('migrationPolicy',['',None,1,'updateactive','Reset'],422),
+        ('changedTargetProgress',['',None,'reset','Keep',False],422)]:
+        for value in values:
+            post(save, dict(bad, **{key:value}), status)
+    for key in ('migrationPolicy','requestId','impactToken'):
+        post(save, {k:v for k,v in bad.items() if k != key}, 422 if key=='migrationPolicy' else 400)
+    for policy in ('FutureAttemptsOnly','ResetActive'):
+        post(save, dict(bad, migrationPolicy=policy, changedTargetProgress='Preserve'), 422)
+    for code, status in [('IMPACT_CHANGED',409), ('IMPACT_TOKEN_INVALID',409), ('MIGRATION_PERMISSION_DENIED',403),
+                         ('MIGRATION_POLICY_INVALID',422), ('MIGRATION_TOO_LARGE',422)]:
+        assert post(save, dict(bad, impactToken=code), status)['errorCode'] == code
+    assert 'private diagnostic' not in str(post(save, dict(bad, impactToken='private diagnostic'), 500))
+    assert sql('SELECT COUNT(*) FROM MockPublications') == '0'
+
+    for name, policy, counts in [('Empty','FutureAttemptsOnly',(0,0,0,0)), ('Pinned','FutureAttemptsOnly',(0,0,20,0)),
+                                 ('Update','UpdateActive',(20,0,0,7)), ('Preserve','UpdateActive',(20,0,0,0)),
+                                 ('Reset','ResetActive',(0,20,0,0))]:
+        body = publication(name, policy)
+        if name == 'Preserve':
+            body['changedTargetProgress'] = 'Preserve'
+        if name == 'Reset':
+            body['changedTargetProgress'] = 'Reset'
+        result = post(save, body)
+        assert result == dict(success=True, questId=name, questVersion=4, created=False, modifiedBy='TestService',
+            modifiedAt='2026-12-22T10:00:00Z', requestId=body['requestId'], migrationPolicy=policy,
+            activeAttemptCount=sum(counts[:3]), updatedAttemptCount=counts[0], resetAttemptCount=counts[1],
+            unchangedAttemptCount=counts[2], resetObjectiveCount=counts[3])
+        assert result['created'] is False and post(save, body) == result
+        other = 'UpdateActive' if policy != 'UpdateActive' else 'ResetActive'
+        assert post(save, dict(body, migrationPolicy=other, changedTargetProgress='Reset'), 409)['errorCode'] == 'REQUEST_ID_CONFLICT'
+
+    # Preview binds the complete draft. Inspect the migration double's SQL input
+    # because the publication response only contains metadata and counts.
+    for name, image in [('Banner', 'T_QuestX_MS_Litter'), ('NoBanner', '')]:
+        body = draft(name)
+        body['quest']['questImageId'] = image
+        impact = post(preview, body)
+        publication_body = dict(body, migrationPolicy='FutureAttemptsOnly',
+                                requestId=str(uuid.uuid4()), impactToken=impact['impactToken'])
+        changed = dict(publication_body, quest=dict(body['quest'], questImageId='Other'))
+        assert post(save, changed, 409)['errorCode'] == 'IMPACT_TOKEN_INVALID'
+        post(save, publication_body)
+        stored = sql("SELECT JSON_EXTRACT(Payload,'$[0].questImageId') FROM MockPublications "
+                     f"WHERE QuestId='{name}'")
+        assert json.loads(stored) == image
+
+    # Simulate a receipt written under a different configured service actor.
+    prior = publication('OtherModerator')
+    post(save, prior)
+    sql("UPDATE MockPublications SET Payload=JSON_SET(Payload,'$[2]','OtherService') WHERE QuestId='OtherModerator'")
+    assert post(save, prior, 409)['errorCode'] == 'REQUEST_ID_CONFLICT'
+
+    same = publication('Concurrent')
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        a, b = pool.map(lambda body: post(save, body), [same, same])
+        assert a == b
+        race = publication('Race')
+        replies = list(pool.map(lambda body: post(save, body, (200,409)),
+                                [race, dict(race, requestId=str(uuid.uuid4()))]))
+        assert sorted(r.get('errorCode','OK') for r in replies) == ['OK','QUEST_VERSION_CONFLICT']
+    timeout = publication('Timeout')
+    assert post(save, timeout, 503)['errorCode'] == 'DATABASE_UNAVAILABLE'
+    assert sql("SELECT Calls FROM MockPublications WHERE QuestId='Timeout'") == '1'
+    assert post(save, timeout)['requestId'] == timeout['requestId']
+    assert sql("SELECT Calls FROM MockPublications WHERE QuestId='Timeout'") == '2'
+
 
 def fixture_bytes(path):
     if path.name != 'MySQLCreateQuests.sql':
@@ -418,7 +545,7 @@ def run(sock):
         GRANT EXECUTE ON test_quest_x_admin.* TO 'qx_http'@'localhost';
         SET GLOBAL time_zone='+05:00';""", text=True, check=True)
     for path in [ROOT / 'SQLLookup/MySQLCreateFactions.sql', ROOT / 'SQLLookup/MySQLCreateQuests.sql',
-                 FIXTURE, ROOT / 'tests/fixtures/mob_loot_overview.sql']:
+                 FIXTURE, ROOT / 'tests/fixtures/quest_x_migration_mock.sql', ROOT / 'tests/fixtures/mob_loot_overview.sql']:
         subprocess.run(mysql + ['test_quest_x_admin'], input=fixture_bytes(path), check=True,
                        stdout=subprocess.DEVNULL)
     subprocess.run(mysql, input=b"GRANT SELECT ON test_quest_x_admin.Timeline TO 'qx_http'@'localhost';",

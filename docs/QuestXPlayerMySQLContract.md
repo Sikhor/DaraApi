@@ -37,6 +37,8 @@ GetHistory MH CharacterName:V ServerId:V128 PageSize:U AfterFinishedAt:T? AfterA
 
 ## Result sets
 
+[Quest banner handoff](QuestXBannerHandoff.md) covers the appended `QuestImageId` column in D and Q. Older procedures can omit this column. The API returns an empty string for an omitted, NULL or empty image ID.
+
 Always emit the indicated row sets including empty sets, with exactly one header row (N for GetNPCAvailability, M otherwise). Additional columns are ignored. Labels are case sensitive. No diagnostic SELECTs.
 For an expected rejection return the header with ResultCode and remaining sets empty. Roll back unexpected errors and propagate an exception.
 
@@ -58,7 +60,7 @@ D Definitions
     ResetWeekday:U TimeLimitSeconds:U AllowRetry:B RetryCooldownSeconds:U AvailabilityType:V32
     AvailableFrom:T? AvailableUntil:T? ExpireOnAvailabilityEnd:B RecommendedPlayers:U RequiredGroupSize:U
     CanShare:B CreditPolicy:V32 CreditRadius:d RequireContribution:B FailOnDeath:B
-    FailOnGroupLeave:B FailOnZoneLeave:B FailOnTargetDeath:B FailureTargetId:V FailureZoneId:V
+    FailOnGroupLeave:B FailOnZoneLeave:B FailOnTargetDeath:B FailureTargetId:V FailureZoneId:V QuestImageId:V?
 S Objective definitions
     QuestId:V QuestVersion:U QuestStepId:i Stage:i ObjectiveGroup:U
     QuestStepName:V QuestStepDescription:V QuestStepSuccessMsg:V Action:V32 TargetId:V
@@ -93,7 +95,7 @@ I Ignored candidates
 Q Offers
     QuestId:V QuestVersion:U QuestName:V QuestType:V QuestCategory:V64
     QuestLevel:i ShortDescription:V512 Status:V32 CanStart:B ReasonCode:V64
-    RepeatAvailableAt:T? MissingRequirementGroups:g QuestXP:i
+    RepeatAvailableAt:T? MissingRequirementGroups:g QuestXP:i QuestImageId:V?
 L Completed
     QuestId:V QuestName:V QuestVersion:U QuestType:V QuestCategory:V64
     ZoneId:V FirstCompletedAt:T LastCompletedAt:T CompletionCount:L RepeatType:V16

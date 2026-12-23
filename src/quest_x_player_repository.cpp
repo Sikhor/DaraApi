@@ -24,7 +24,7 @@ const std::unordered_map<char,const char*> schemas{
          "ResetWeekday:u TimeLimitSeconds:u AllowRetry:b RetryCooldownSeconds:u AvailabilityType:s "
          "AvailableFrom:t? AvailableUntil:t? ExpireOnAvailabilityEnd:b RecommendedPlayers:u RequiredGroupSize:u "
          "CanShare:b CreditPolicy:s CreditRadius:d RequireContribution:b FailOnDeath:b FailOnGroupLeave:b "
-         "FailOnZoneLeave:b FailOnTargetDeath:b FailureTargetId:s FailureZoneId:s"},
+         "FailOnZoneLeave:b FailOnTargetDeath:b FailureTargetId:s FailureZoneId:s QuestImageId:s"},
     {'S',"QuestId:s QuestVersion:u QuestStepId:i Stage:i ObjectiveGroup:u QuestStepName:s QuestStepDescription:s "
          "QuestStepSuccessMsg:s Action:s TargetId:s ReceiverId:s ZoneId:s AreaId:s RequiredAmount:i "
          "IsOptional:b IsBonus:b IsHidden:b BonusXP:u BonusRewardId:s"},
@@ -41,7 +41,7 @@ const std::unordered_map<char,const char*> schemas{
     {'G',"GrantId:s AttemptId:L QuestId:s QuestVersion:u GrantKind:s RewardId:s Amount:l GrantStatus:s ChoiceIds:a"},
     {'I',"AttemptId:L QuestStepId:i ReasonCode:s"},
     {'Q',"QuestId:s QuestVersion:u QuestName:s QuestType:s QuestCategory:s QuestLevel:i ShortDescription:s "
-         "Status:s CanStart:b ReasonCode:s RepeatAvailableAt:t? MissingRequirementGroups:g QuestXP:i"},
+         "Status:s CanStart:b ReasonCode:s RepeatAvailableAt:t? MissingRequirementGroups:g QuestXP:i QuestImageId:s"},
     {'L',"QuestId:s QuestName:s QuestVersion:u QuestType:s QuestCategory:s ZoneId:s FirstCompletedAt:t "
          "LastCompletedAt:t CompletionCount:L RepeatType:s RepeatAvailable:b RepeatAvailableAt:t? ActiveAttemptId:L?"},
     {'H',"AttemptId:L QuestId:s QuestName:s QuestVersion:u QuestType:s ZoneId:s Result:s AcceptedAt:t FinishedAt:t "
@@ -66,7 +66,8 @@ std::vector<Column> columns(sql::ResultSet& set, char id)
     for (std::string field; spec >> field;) {
         auto sep = field.find(':');
         auto key = field.substr(0,sep);
-        unsigned index = labels.at(key);
+        // MySQL column indices start at 1. Older D and Q sets omit the banner.
+        unsigned index = key=="QuestImageId" && !labels.count(key) ? 0 : labels.at(key);
         key[0] = static_cast<char>(std::tolower(static_cast<unsigned char>(key[0])));
         if (key=="objectiveStatus" || key=="grantStatus") key="status";
         if (key=="grantKind") key="kind";
@@ -90,9 +91,9 @@ template<class T> T integer(const std::string& value)
 
 json_object* value(sql::ResultSet& set, const Column& col)
 {
-    if (set.isNull(col.index)) {
+    if (!col.index || set.isNull(col.index)) {
         if (col.nullable) return nullptr;
-        if (col.key=="questType") return json_object_new_string("");
+        if (col.key=="questType" || col.key=="questImageId") return json_object_new_string("");
         throw std::runtime_error("Unexpected player NULL");
     }
     auto s = set.getString(col.index).asStdString();

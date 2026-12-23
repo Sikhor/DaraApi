@@ -29,6 +29,8 @@ POST JSON to the exact paths below without query parameters. Use UTF-8, Content-
 
 All BIGINT values, including attempt IDs, event sequence numbers, revisions, counts and signed reward amounts, use canonical base-10 JSON strings. Parse directly to uint64 or int64 in Unreal. Do not pass through floating point. INT fields are JSON integers. Flags are booleans. Dates are UTC `YYYY-MM-DDTHH:MM:SS.ffffffZ`. Nullable fields are JSON null. Lists are always arrays. UUIDs are lowercase nonzero 8-4-4-4-12 hex strings. Keep `questType` unchanged, map null to the empty string, and select artwork locally.
 
+Bootstrap definitions, GetForQuestGiver offers and the Start definition each include `questImageId`. The string preserves the exact configured asset name. An empty string means no explicit banner is available. See the [Windows and Unreal banner handoff](QuestXBannerHandoff.md).
+
 Success is HTTP 200 with `success:true`, `serverTime`, and `revision`. Bootstrap and commands add `nextSequence` and nullable `nextExpirationAt`. Commands require `commandId`, positive `sequence` and `expectedRevision` (zero allowed). ApplyEvent uses `eventId` instead of commandId. Command results also return that ID, sequence, previousRevision and replayed.
 
 | POST path | Extra inputs | Extra result fields |

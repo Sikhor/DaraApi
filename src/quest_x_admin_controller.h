@@ -3,6 +3,8 @@
 #include <string_view>
 
 namespace quest_x {
+inline constexpr char previewPath[] = "/api/QuestXAdmin/PreviewSaveImpact";
+inline constexpr char migrationPath[] = "/api/QuestXAdmin/SaveQuestWithMigration";
 inline constexpr char refreshPath[] = "/api/QuestXAdmin/AdminRefreshLootSystem";
 inline constexpr char statusPath[] = "/api/QuestXAdmin/GetLootSystemStatus";
 using Route = std::variant<std::monostate, Query, LootOperation, Response>;

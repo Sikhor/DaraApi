@@ -72,6 +72,10 @@ Response dispatch(sql::Statement& statement, const ValidateQuest& request, const
 Response dispatch(sql::Statement& statement, const SaveQuest& request, const std::string& actor)
 {
     try {
+        if (std::holds_alternative<PreviewSaveImpact>(request.operation))
+            return serialize(preview(statement, request, actor));
+        if (std::holds_alternative<MigrationOptions>(request.operation))
+            return serialize(migrate(statement, request, actor));
         return serialize(save(statement, request, actor));
     } catch (const sql::SQLException& e) {
         if (e.getSQLState() == "45000" && std::string_view(e.what()) == "QUEST_VERSION_CONFLICT")
@@ -158,6 +162,20 @@ Response databaseError(const sql::SQLException& e)
 {
     if (e.getSQLState() == "45000") {
         const std::string_view message = e.what();
+        static constexpr Issue conflicts[] = {
+            {"IMPACT_CHANGED", "Quest impact changed. Review the impact again."},
+            {"IMPACT_TOKEN_INVALID", "Invalid quest impact token."},
+            {"MIGRATION_INCOMPATIBLE", "Active attempts are incompatible with this migration."},
+            {"REQUEST_ID_CONFLICT", "The publication request ID is already in use."}
+        };
+        for (const auto& issue : conflicts)
+            if (message == issue.code) return error(409, issue.code, issue.message);
+        if (message == "MIGRATION_PERMISSION_DENIED")
+            return error(403, "MIGRATION_PERMISSION_DENIED", "Migration permission denied.");
+        if (message == "MIGRATION_POLICY_INVALID")
+            return error(422, "MIGRATION_POLICY_INVALID", "Invalid migration policy or target progress choice.");
+        if (message == "MIGRATION_TOO_LARGE")
+            return error(422, "MIGRATION_TOO_LARGE", "The migration exceeds the allowed size.");
         if (message == "EXPECTED_VERSION_REQUIRED")
             return error(400, "EXPECTED_VERSION_REQUIRED", "Provide expectedVersion.");
         if (auto issue = validationIssue(message)) {

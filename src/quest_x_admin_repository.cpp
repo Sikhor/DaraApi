@@ -275,15 +275,14 @@ void results(sql::Statement& statement, const char* command, Readers... readers)
     while (rows || statement.getUpdateCount() != static_cast<uint64_t>(-1)) {
         if (rows) {
             std::unique_ptr<sql::ResultSet> set(statement.getResultSet());
-            if (index >= sizeof...(readers)) {
-                throw std::runtime_error("Unexpected result set");
-            }
-            handlers[index++](*set);
+            if (index < handlers.size()) handlers[index](*set);
+            else while (set->next()) {} // Drain unexpected sets before reporting a contract error.
+            ++index;
         }
         rows = statement.getMoreResults();
     }
     if (index != sizeof...(readers)) {
-        throw std::runtime_error("Missing result set");
+        throw std::runtime_error("Unexpected result set count");
     }
 }
 
@@ -444,35 +443,35 @@ std::optional<QuestXAdminSnapshot> read(sql::Statement& statement, const GetVers
 }
 
 namespace {
-std::optional<std::string> lootText(sql::ResultSet& row, const char* name)
+std::optional<std::string> optionalText(sql::ResultSet& row, const char* name)
 {
     if (row.isNull(name)) return std::nullopt;
     return row.getString(name).asStdString();
 }
 
-std::optional<std::int64_t> lootInteger(sql::ResultSet& row, const char* name)
+std::optional<std::int64_t> optionalInteger(sql::ResultSet& row, const char* name)
 {
-    auto text = lootText(row, name);
+    auto text = optionalText(row, name);
     if (!text) return std::nullopt;
     std::int64_t value;
     auto end = text->data() + text->size();
     auto parsed = std::from_chars(text->data(), end, value);
     if (parsed.ec != std::errc{} || parsed.ptr != end)
-        throw std::runtime_error("Invalid loot integer");
+        throw std::runtime_error("Invalid integer");
     return value;
 }
 
-std::optional<bool> lootFlag(sql::ResultSet& row, const char* name)
+std::optional<bool> optionalFlag(sql::ResultSet& row, const char* name)
 {
-    auto value = lootInteger(row, name);
+    auto value = optionalInteger(row, name);
     if (!value) return std::nullopt;
-    if (*value != 0 && *value != 1) throw std::runtime_error("Invalid loot flag");
+    if (*value != 0 && *value != 1) throw std::runtime_error("Invalid flag");
     return *value == 1;
 }
 
 std::optional<LootDecimal> lootDecimal(sql::ResultSet& row, const char* name)
 {
-    auto text = lootText(row, name);
+    auto text = optionalText(row, name);
     if (!text) return std::nullopt;
     return LootDecimal{std::move(*text)};
 }
@@ -550,15 +549,15 @@ MobLootOverview read(sql::Statement& statement, const GetMobLootOverview& reques
                           "Weight", "IsGuaranteed"})
             if (!row.findColumn(name)) throw std::runtime_error("Missing loot column");
         data.mobId = stringValue(row, "MobId");
-        data.mobName = lootText(row, "MobName");
-        data.mobLevel = lootInteger(row, "MobLevel");
-        data.difficulty = lootText(row, "Difficulty");
-        data.profileCode = lootText(row, "ProfileCode");
+        data.mobName = optionalText(row, "MobName");
+        data.mobLevel = optionalInteger(row, "MobLevel");
+        data.difficulty = optionalText(row, "Difficulty");
+        data.profileCode = optionalText(row, "ProfileCode");
         data.overviewStatus = stringValue(row, "OverviewStatus");
-        data.resolutionStatus = lootText(row, "ResolutionStatus");
-        data.hasZoneAliases = lootFlag(row, "HasZoneAliases");
+        data.resolutionStatus = optionalText(row, "ResolutionStatus");
+        data.hasZoneAliases = optionalFlag(row, "HasZoneAliases");
         data.configuredEquipmentChance = lootDecimal(row, "ConfiguredEquipmentChance");
-        data.configuredDropCount = lootInteger(row, "ConfiguredDropCount");
+        data.configuredDropCount = optionalInteger(row, "ConfiguredDropCount");
         data.configuredResourceChance = lootDecimal(row, "ConfiguredResourceChance");
         if (data.mobId.empty() || data.overviewStatus.empty())
             throw std::runtime_error("Missing mob overview identity or status");
@@ -567,13 +566,13 @@ MobLootOverview read(sql::Statement& statement, const GetMobLootOverview& reques
                 stringValue(row, "OverviewStatus") != data.overviewStatus)
                 throw std::runtime_error("Inconsistent mob overview");
             if (row.isNull("ItemId")) continue;
-            auto guaranteed = lootFlag(row, "IsGuaranteed");
+            auto guaranteed = optionalFlag(row, "IsGuaranteed");
             if (!guaranteed) throw std::runtime_error("Missing loot flag");
             data.items.push_back({
-                stringValue(row, "ItemId"), lootText(row, "ItemName"), lootText(row, "ItemType"),
-                lootText(row, "Quality"), lootText(row, "Distribution"), lootDecimal(row, "DropChance"),
-                lootText(row, "ProbabilityMethod"), lootInteger(row, "MinAmount"),
-                lootInteger(row, "MaxAmount"), lootDecimal(row, "Weight"), *guaranteed
+                stringValue(row, "ItemId"), optionalText(row, "ItemName"), optionalText(row, "ItemType"),
+                optionalText(row, "Quality"), optionalText(row, "Distribution"), lootDecimal(row, "DropChance"),
+                optionalText(row, "ProbabilityMethod"), optionalInteger(row, "MinAmount"),
+                optionalInteger(row, "MaxAmount"), lootDecimal(row, "Weight"), *guaranteed
             });
         } while (row.next());
     });
@@ -605,25 +604,105 @@ std::optional<std::string> validate(sql::Statement& statement, const ValidateQue
     return issue;
 }
 
-SaveResult save(sql::Statement& statement, const SaveQuest& request, const std::string& actor)
+namespace {
+void bindSave(sql::Statement& statement, const SaveQuest& request, const std::string& actor,
+              const MigrationOptions* migration = nullptr)
 {
-    std::unique_ptr<sql::PreparedStatement> bind(statement.getConnection()->prepareStatement(
-        "SET @qx_doc=?, @qx_expected=?, @qx_actor=?, @qx_comment=?"));
+    std::string params = "SET @qx_doc=?, @qx_expected=?, @qx_actor=?, @qx_comment=?";
+    if (migration) params += ", @qx_policy=?, @qx_progress=?, @qx_token=?, @qx_request=?";
+    std::unique_ptr<sql::PreparedStatement> bind(statement.getConnection()->prepareStatement(params));
     bind->setString(1, request.quest.json);
     bind->setUInt(2, request.expectedVersion);
     bind->setString(3, actor);
     if (request.changeComment) bind->setString(4, *request.changeComment);
     else bind->setNull(4, sql::DataType::VARCHAR);
+    if (migration) {
+        bind->setString(5, migration->policy);
+        bind->setString(6, migration->changedTargetProgress);
+        bind->setString(7, migration->impactToken);
+        bind->setString(8, migration->requestId);
+    }
     bind->executeUpdate();
+}
 
+void clearSave(sql::Statement& statement)
+{
+    statement.executeUpdate("SET @qx_doc=NULL,@qx_expected=NULL,@qx_actor=NULL,@qx_comment=NULL,"
+                            "@qx_policy=NULL,@qx_progress=NULL,@qx_token=NULL,@qx_request=NULL");
+}
+
+SaveResult publication(sql::ResultSet& row)
+{
+    return {stringValue(row, "QuestId"), row.getUInt("QuestVersion"), row.getBoolean("Created"),
+            stringValue(row, "ModifiedBy"), timestamp(row, "ModifiedAt")};
+}
+
+std::int64_t countValue(sql::ResultSet& row, const char* name)
+{
+    auto value = optionalInteger(row, name);
+    if (!value || *value < 0) throw std::runtime_error("Invalid migration count");
+    return *value;
+}
+
+std::string requiredText(sql::ResultSet& row, const char* name)
+{
+    auto value = stringValue(row, name);
+    if (value.empty()) throw std::runtime_error("Missing migration field");
+    return value;
+}
+} // namespace
+
+SaveResult save(sql::Statement& statement, const SaveQuest& request, const std::string& actor)
+{
+    bindSave(statement, request, actor);
     SaveResult result{};
     results(statement, "CALL sp_QuestAdminSave(@qx_doc,@qx_expected,@qx_actor,@qx_comment)",
             [&](sql::ResultSet& row) {
                 requireRow(row);
-                result = {stringValue(row, "QuestId"), row.getUInt("QuestVersion"), row.getBoolean("Created"),
-                          stringValue(row, "ModifiedBy"), timestamp(row, "ModifiedAt")};
+                result = publication(row);
             });
-    statement.executeUpdate("SET @qx_doc=NULL,@qx_expected=NULL,@qx_actor=NULL,@qx_comment=NULL");
+    clearSave(statement);
+    return result;
+}
+
+SaveImpact preview(sql::Statement& statement, const SaveQuest& request, const std::string& actor)
+{
+    bindSave(statement, request, actor);
+    SaveImpact result{};
+    results(statement, "CALL sp_QuestAdminPreviewSaveImpact(@qx_doc,@qx_expected,@qx_actor,@qx_comment)",
+            [&](sql::ResultSet& row) {
+                requireRow(row);
+                result = {requiredText(row, "QuestId"), row.getUInt("CurrentVersion"), row.getUInt("ProposedVersion"),
+                          countValue(row, "ActiveCharacterCount"), countValue(row, "ActiveAttemptCount"),
+                          countValue(row, "CompatibleAttemptCount"), countValue(row, "IncompatibleAttemptCount"),
+                          countValue(row, "AffectedProgressCount"), optionalFlag(row, "CanUpdateActive").value(),
+                          optionalFlag(row, "CanResetActive").value(), requiredText(row, "ImpactToken"),
+                          requiredText(row, "Versions"), requiredText(row, "Changes"), requiredText(row, "Warnings")};
+                if (result.questId != request.quest.questId || result.currentVersion != request.expectedVersion ||
+                    !result.proposedVersion || row.next()) throw std::runtime_error("Invalid preview response");
+            });
+    clearSave(statement);
+    return result;
+}
+
+MigrationResult migrate(sql::Statement& statement, const SaveQuest& request, const std::string& actor)
+{
+    const auto& options = std::get<MigrationOptions>(request.operation);
+    bindSave(statement, request, actor, &options);
+    MigrationResult result{};
+    results(statement, "CALL sp_QuestAdminSaveWithMigration(@qx_doc,@qx_expected,@qx_actor,@qx_comment,"
+                       "@qx_policy,@qx_progress,@qx_token,@qx_request)", [&](sql::ResultSet& row) {
+        requireRow(row);
+        result = {publication(row), requiredText(row, "RequestId"), requiredText(row, "MigrationPolicy"),
+                  countValue(row, "ActiveAttemptCount"), countValue(row, "UpdatedAttemptCount"),
+                  countValue(row, "ResetAttemptCount"), countValue(row, "UnchangedAttemptCount"),
+                  countValue(row, "ResetObjectiveCount")};
+        if (result.requestId != options.requestId || result.migrationPolicy != options.policy ||
+            result.save.questId != request.quest.questId || !result.save.version || result.save.modifiedBy.empty() ||
+            optionalFlag(row, "Created").value() || row.next())
+            throw std::runtime_error("Invalid migration response");
+    });
+    clearSave(statement);
     return result;
 }
 

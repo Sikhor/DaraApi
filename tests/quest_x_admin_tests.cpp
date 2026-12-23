@@ -14,6 +14,29 @@ int main()
     check(std::holds_alternative<std::monostate>(route("/QuestGetOpen", false)));
     const auto savePath = "/api/QuestXAdmin/SaveQuest";
     check(writePath(savePath));
+    check(writePath(previewPath) && writePath(migrationPath));
+    const std::string draft = R"({"quest":{"questId":"Q","moderator":"Fake","questVersion":1},"expectedVersion":3)";
+    const auto preview = std::get<SaveQuest>(std::get<Query>(parseWrite(previewPath, draft + "}")));
+    check(std::holds_alternative<PreviewSaveImpact>(preview.operation));
+    check(preview.quest.json == R"({"questId":"Q"})");
+    const auto publication = draft + R"(,"migrationPolicy":"UpdateActive","impactToken":"abc:123",)"
+        R"("requestId":"01234567-89ab-cdef-0123-456789abcdef"})";
+    const auto migration = std::get<SaveQuest>(std::get<Query>(parseWrite(migrationPath, publication)));
+    check(migration.quest.json == preview.quest.json && !migration.changeComment);
+    const auto& options = std::get<MigrationOptions>(migration.operation);
+    check(options.changedTargetProgress == "Reset" && options.policy == "UpdateActive");
+    check(options.impactToken == "abc:123" && options.requestId == "01234567-89ab-cdef-0123-456789abcdef");
+    check(std::get<Response>(parseWrite(migrationPath, publication.substr(0, publication.size()-1) +
+        R"(,"migrationPolicy":"ResetActive"})")).status == 400);
+    for (auto invalid : {R"([{"questVersion":1,"activeAttemptCount":1,"compatible":2}])",
+                         R"([{"questVersion":1,"activeAttemptCount":1,"compatible":1,"characterName":"X"}])"}) {
+        SaveImpact result{};
+        result.versionsJson = invalid;
+        result.changesJson = result.warningsJson = "[]";
+        bool rejected = false;
+        try { serialize(result); } catch (const std::runtime_error&) { rejected = true; }
+        check(rejected);
+    }
     check(!writePath("/api/QuestXAdmin/GetVersion"));
     for (auto version : {"null", "true", "-1", "4294967296", "1.5", R"("2")"}) {
         const auto body = std::string(R"({"quest":{},"expectedVersion":)") + version + "}";

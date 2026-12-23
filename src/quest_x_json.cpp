@@ -436,15 +436,105 @@ Response error(unsigned status, const char* code, const char* message)
     return finish(out, status);
 }
 
+namespace {
+void publicationFields(json_object* out, const SaveResult& result)
+{
+    put(out, "questId", result.questId);
+    put(out, "questVersion", result.version);
+    put(out, "created", result.created);
+    put(out, "modifiedBy", result.modifiedBy);
+    put(out, "modifiedAt", result.modifiedAt);
+}
+
+enum class ImpactArray { versions, changes, warnings };
+
+Json impactArray(const std::string& text, ImpactArray kind)
+{
+    std::unique_ptr<json_tokener, decltype(&json_tokener_free)> parser(json_tokener_new(), json_tokener_free);
+    if (!parser) throw std::bad_alloc();
+    json_tokener_set_flags(parser.get(), JSON_TOKENER_STRICT | JSON_TOKENER_VALIDATE_UTF8);
+    Json array(json_tokener_parse_ex(parser.get(), text.data(), text.size()), json_object_put);
+    if (json_tokener_get_error(parser.get()) != json_tokener_success ||
+        json_tokener_get_parse_end(parser.get()) != text.size() || !json_object_is_type(array.get(), json_type_array))
+        throw std::runtime_error("Invalid impact array");
+
+    for (size_t i = 0; i < json_object_array_length(array.get()); ++i) {
+        auto* item = json_object_array_get_idx(array.get(), i);
+        if (kind == ImpactArray::warnings) {
+            if (!json_object_is_type(item, json_type_string)) throw std::runtime_error("Invalid warning");
+            continue;
+        }
+        // Reject unexpected fields, including any per-character data.
+        if (!json_object_is_type(item, json_type_object) ||
+            json_object_object_length(item) != (kind == ImpactArray::versions ? 3 : 7))
+            throw std::runtime_error("Unexpected impact fields");
+        auto require = [&](const char* key, json_type type) {
+            auto* value = json_object_object_get(item, key);
+            if (!json_object_is_type(value, type) || (type == json_type_int && json_object_get_int64(value) < 0))
+                throw std::runtime_error("Invalid impact field");
+        };
+        if (kind == ImpactArray::versions) {
+            require("questVersion", json_type_int);
+            require("activeAttemptCount", json_type_int);
+        } else {
+            require("questStepId", json_type_int);
+            require("sourceVersion", json_type_int);
+            require("affectedAttemptCount", json_type_int);
+            require("changeType", json_type_string);
+            require("oldTargetId", json_type_string);
+            require("newTargetId", json_type_string);
+        }
+        const char* name = kind == ImpactArray::versions ? "compatible" : "canPreserveProgress";
+        auto* flag = json_object_object_get(item, name);
+        if (!json_object_is_type(flag, json_type_boolean)) {
+            require(name, json_type_int);
+            if (json_object_get_int64(flag) > 1) throw std::runtime_error("Invalid impact flag");
+            put(item, name, json_object_get_int64(flag) == 1);
+        }
+    }
+    return array;
+}
+} // namespace
+
 Response serialize(const SaveResult& result)
 {
     Json out(json_object_new_object(), json_object_put);
-    put(out.get(), "questId", result.questId);
-    put(out.get(), "questVersion", result.version);
-    put(out.get(), "created", result.created);
-    put(out.get(), "modifiedBy", result.modifiedBy);
-    put(out.get(), "modifiedAt", result.modifiedAt);
+    publicationFields(out.get(), result);
     return finish(out, result.created ? 201 : 200);
+}
+
+Response serialize(const SaveImpact& result)
+{
+    Json out(json_object_new_object(), json_object_put);
+    put(out.get(), "questId", result.questId);
+    put(out.get(), "currentVersion", result.currentVersion);
+    put(out.get(), "proposedVersion", result.proposedVersion);
+    put(out.get(), "activeCharacterCount", result.activeCharacterCount);
+    put(out.get(), "activeAttemptCount", result.activeAttemptCount);
+    put(out.get(), "compatibleAttemptCount", result.compatibleAttemptCount);
+    put(out.get(), "incompatibleAttemptCount", result.incompatibleAttemptCount);
+    put(out.get(), "affectedProgressCount", result.affectedProgressCount);
+    put(out.get(), "canUpdateActive", result.canUpdateActive);
+    put(out.get(), "canResetActive", result.canResetActive);
+    put(out.get(), "impactToken", result.impactToken);
+    json_object_object_add(out.get(), "versions", impactArray(result.versionsJson, ImpactArray::versions).release());
+    json_object_object_add(out.get(), "changes", impactArray(result.changesJson, ImpactArray::changes).release());
+    json_object_object_add(out.get(), "warnings", impactArray(result.warningsJson, ImpactArray::warnings).release());
+    return finish(out);
+}
+
+Response serialize(const MigrationResult& result)
+{
+    Json out(json_object_new_object(), json_object_put);
+    publicationFields(out.get(), result.save);
+    put(out.get(), "requestId", result.requestId);
+    put(out.get(), "migrationPolicy", result.migrationPolicy);
+    put(out.get(), "activeAttemptCount", result.activeAttemptCount);
+    put(out.get(), "updatedAttemptCount", result.updatedAttemptCount);
+    put(out.get(), "resetAttemptCount", result.resetAttemptCount);
+    put(out.get(), "unchangedAttemptCount", result.unchangedAttemptCount);
+    put(out.get(), "resetObjectiveCount", result.resetObjectiveCount);
+    return finish(out);
 }
 
 Response enabledResponse(const QuestXAdminQuest& quest)

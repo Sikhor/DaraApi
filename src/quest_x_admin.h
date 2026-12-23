@@ -145,10 +145,15 @@ struct QuestPayload {
     std::vector<std::string> factionWarnings;
 };
 struct ValidateQuest { QuestPayload quest; };
+struct PreviewSaveImpact {};
+struct MigrationOptions {
+    std::string policy, changedTargetProgress, impactToken, requestId;
+};
 struct SaveQuest {
     QuestPayload quest;
     std::uint32_t expectedVersion;
     std::optional<std::string> changeComment;
+    std::variant<std::monostate, PreviewSaveImpact, MigrationOptions> operation{};
 };
 struct SetEnabled { std::string questId; bool enabled; };
 struct SaveResult {
@@ -156,6 +161,20 @@ struct SaveResult {
     std::uint32_t version;
     bool created;
     std::string modifiedBy, modifiedAt;
+};
+struct SaveImpact {
+    std::string questId;
+    std::uint32_t currentVersion, proposedVersion;
+    std::int64_t activeCharacterCount, activeAttemptCount, compatibleAttemptCount,
+                 incompatibleAttemptCount, affectedProgressCount;
+    bool canUpdateActive, canResetActive;
+    std::string impactToken, versionsJson, changesJson, warningsJson;
+};
+struct MigrationResult {
+    SaveResult save;
+    std::string requestId, migrationPolicy;
+    std::int64_t activeAttemptCount, updatedAttemptCount, resetAttemptCount,
+                 unchangedAttemptCount, resetObjectiveCount;
 };
 struct Issue { const char* code; const char* message; };
 using Query = std::variant<QuestXAdminListRequest, GetQuest, GetQuestTree, GetReferenceData, GetMobLootOverview, GetVersions, GetVersion,
