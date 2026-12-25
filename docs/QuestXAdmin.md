@@ -1,5 +1,7 @@
 # QuestXAdmin API
 
+See [PreviewQuestReset and ResetQuestProgress](QuestXReset.md) for completed progress resets using the signed moderator character.
+
 See [PreviewSaveImpact and SaveQuestWithMigration](QuestXMigration.md) for the two migration POST contracts and Windows SQL dependencies.
 
 Remote clients must use HTTPS through Apache. DaraApi accepts HTTP only on loopback.
@@ -14,7 +16,7 @@ A valid token without that role returns HTTP 403. Both use the error envelope be
 For [POST /api/QuestXAdmin/AdminSyncMobCatalog](MobCatalog.md), send a complete mob snapshot.
 The API logs the authenticated character and allows 10 MiB by default.
 
-Quest audit records use the server setting
+Quest definition audit records use the server setting
 `DARA_QUEST_ADMIN_ACTOR` (default `DaraApi`). It identifies the service only. Responses use JSON and `Cache-Control: no-store`.
 
 ## GET /api/QuestXAdmin/GetQuests

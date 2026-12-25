@@ -749,7 +749,7 @@ private:
     {
         const auto& request = parser_.get();
         auto path = request_path(request);
-        submit_admin(quest_x::parseWrite({path.data(), path.size()}, request.body()));
+        submit_admin(quest_x::parseWrite({path.data(), path.size()}, request.body(), identity_->character));
     }
 
     void submit_loot_system(quest_x::LootOperation operation)
@@ -956,10 +956,13 @@ private:
     {
         const auto& request = parser_.get();
         const auto path = request_path(request);
-        if (path == quest_x::statusPath || path == quest_x::refreshPath) {
+        if (path == quest_x::statusPath || path == quest_x::refreshPath ||
+            path == quest_x::resetPreviewPath || path == quest_x::resetPath) {
             std::ostringstream actor;
             json_string(actor, identity_ ? identity_->character : "");
-            log(result.status >= 500, path == quest_x::refreshPath ? "Loot refresh" : "Loot status",
+            log(result.status >= 500, path == quest_x::refreshPath ? "Loot refresh" :
+                path == quest_x::statusPath ? "Loot status" :
+                path == quest_x::resetPath ? "Quest reset" : "Quest reset preview",
                 " actor=", actor.str(), " status=", result.status, " duration_ms=",
                 std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::steady_clock::now() - started_).count());

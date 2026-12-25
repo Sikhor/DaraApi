@@ -145,6 +145,34 @@ struct QuestPayload {
     std::vector<std::string> factionWarnings;
 };
 struct ValidateQuest { QuestPayload quest; };
+struct ResetOptions {
+    std::string impactToken, requestId, confirmation;
+};
+struct QuestReset {
+    std::string questId, scope, moderator;
+    std::optional<ResetOptions> options;
+};
+struct ResetPreview {
+    std::string currentStatus;
+    bool canAbandon;
+    std::int64_t eligibleCharacters, dependentQuests;
+    bool canReset;
+    std::string reasonCode, impactToken;
+};
+struct ResetOutcome {
+    std::string requestId;
+    std::int64_t resetCharacters;
+    bool moderatorReset, replayed;
+};
+struct ResetResult {
+    std::string questId, scope;
+    std::int64_t questVersion, activeExcluded, historyRecords;
+    std::variant<ResetPreview, ResetOutcome> details;
+};
+inline bool resetTokenValid(const std::string& token)
+{
+    return token.size() == 64 && token.find_first_not_of("0123456789abcdef") == std::string::npos;
+}
 struct PreviewSaveImpact {};
 struct MigrationOptions {
     std::string policy, changedTargetProgress, impactToken, requestId;
@@ -178,7 +206,7 @@ struct MigrationResult {
 };
 struct Issue { const char* code; const char* message; };
 using Query = std::variant<QuestXAdminListRequest, GetQuest, GetQuestTree, GetReferenceData, GetMobLootOverview, GetVersions, GetVersion,
-                           ValidateQuest, SaveQuest, SetEnabled>;
+                           ValidateQuest, SaveQuest, SetEnabled, QuestReset>;
 
 struct Response {
     unsigned status;

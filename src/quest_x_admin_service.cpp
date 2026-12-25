@@ -42,6 +42,35 @@ Response dispatch(sql::Statement& statement, const T& request, const std::string
     return serialize(read(statement, request));
 }
 
+Response dispatch(sql::Statement& statement, const QuestReset& request, const std::string&)
+{
+    try {
+        return serialize(read(statement, request));
+    } catch (const sql::SQLException& e) {
+        // The Windows routine rolls back and drops its temporary tables before
+        // signalling. Clear the bound arguments before returning to the worker.
+        if (e.getSQLState() != "45000") throw;
+        clearReset(statement);
+        const std::string_view message = e.what();
+        static constexpr struct { unsigned status; const char* code; const char* description; } errors[] = {
+            {400, "INVALID_REQUEST", "Invalid quest reset request."},
+            {400, "RESET_SCOPE_INVALID", "Use Self or AllCompleted."},
+            {400, "IMPACT_TOKEN_INVALID", "Invalid quest impact token."},
+            {400, "RESET_CONFIRMATION_INVALID", "Invalid reset confirmation."},
+            {403, "MODERATOR_REQUIRED", "Moderator identity required."},
+            {404, "QUEST_NOT_FOUND", "The requested quest does not exist."},
+            {409, "ACTIVE_ATTEMPT", "An active quest attempt prevents reset."},
+            {409, "NOTHING_TO_RESET", "No completed progress to reset."},
+            {409, "RESET_TOO_LARGE", "The reset exceeds the allowed size."},
+            {409, "IMPACT_CHANGED", "Quest impact changed. Review the impact again."},
+            {409, "REQUEST_ID_CONFLICT", "The reset request ID is already in use."}
+        };
+        for (const auto& issue : errors)
+            if (message == issue.code) return error(issue.status, issue.code, issue.description);
+        return internalError();
+    }
+}
+
 Response dispatch(sql::Statement& statement, const GetVersions& request, const std::string&)
 {
     auto history = read(statement, request);

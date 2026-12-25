@@ -1,4 +1,6 @@
 /build/
+/log/
+/.DaraApi.lock
 /cmake-build-*/
 .env
 .env.*

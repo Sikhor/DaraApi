@@ -61,11 +61,22 @@ if(BUILD_TESTING)
                  "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_mob_catalog.py" $<TARGET_FILE:DaraApi>)
     endif()
 
+    option(QUEST_X_RESET_REAL "Run real QuestX reset procedures in a disposable MySQL 8.4 instance" OFF)
+    if(QUEST_X_RESET_REAL)
+        find_package(Python3 REQUIRED COMPONENTS Interpreter)
+        find_program(QUEST_X_MYSQL84D mysqld REQUIRED)
+        add_test(NAME QuestXResetReal COMMAND "${Python3_EXECUTABLE}" -B
+                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_quest_x_reset_real.py" $<TARGET_FILE:DaraApi>
+                 --mysqld "${QUEST_X_MYSQL84D}")
+    endif()
+
     option(QUEST_X_ADMIN_INTEGRATION "Run HTTP tests with a private local MySQL instance" OFF)
     if(QUEST_X_ADMIN_INTEGRATION)
         find_package(Python3 REQUIRED COMPONENTS Interpreter)
         add_test(NAME LootSystemHttp COMMAND "${Python3_EXECUTABLE}" -B
                  "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_loot_system.py" $<TARGET_FILE:DaraApi>)
+        add_test(NAME QuestXResetHttp COMMAND "${Python3_EXECUTABLE}" -B
+                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_quest_x_reset.py" $<TARGET_FILE:DaraApi>)
         add_test(NAME QuestXAdminHttp COMMAND "${Python3_EXECUTABLE}"
                  "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_quest_x_admin.py" $<TARGET_FILE:DaraApi>)
     endif()

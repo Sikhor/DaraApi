@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cppconn/resultset_metadata.h>
 #include <charconv>
+#include <exception>
 #include <functional>
 #include <cppconn/connection.h>
 #include <cppconn/datatype.h>
@@ -640,14 +641,14 @@ SaveResult publication(sql::ResultSet& row)
 std::int64_t countValue(sql::ResultSet& row, const char* name)
 {
     auto value = optionalInteger(row, name);
-    if (!value || *value < 0) throw std::runtime_error("Invalid migration count");
+    if (!value || *value < 0) throw std::runtime_error("Invalid quest count");
     return *value;
 }
 
 std::string requiredText(sql::ResultSet& row, const char* name)
 {
     auto value = stringValue(row, name);
-    if (value.empty()) throw std::runtime_error("Missing migration field");
+    if (value.empty()) throw std::runtime_error("Missing quest field");
     return value;
 }
 } // namespace
@@ -662,6 +663,82 @@ SaveResult save(sql::Statement& statement, const SaveQuest& request, const std::
                 result = publication(row);
             });
     clearSave(statement);
+    return result;
+}
+
+void clearReset(sql::Statement& statement)
+{
+    statement.executeUpdate("SET @qx_id=NULL,@qx_scope=NULL,@qx_moderator=NULL,"
+                            "@qx_token=NULL,@qx_request=NULL,@qx_confirmation=NULL");
+}
+
+ResetResult read(sql::Statement& statement, const QuestReset& request)
+{
+    const auto& options = request.options;
+    std::string params = "SET @qx_id=?,@qx_scope=?,@qx_moderator=?";
+    if (options) params += ",@qx_token=?,@qx_request=?,@qx_confirmation=?";
+    {
+        std::unique_ptr<sql::PreparedStatement> bind(statement.getConnection()->prepareStatement(params));
+        bind->setString(1, request.questId);
+        bind->setString(2, request.scope);
+        bind->setString(3, request.moderator);
+        if (options) {
+            bind->setString(4, options->impactToken);
+            bind->setString(5, options->requestId);
+            bind->setString(6, options->confirmation);
+        }
+        bind->executeUpdate();
+    }
+    const auto command = options
+        ? "CALL sp_QuestAdminResetProgress(@qx_id,@qx_scope,@qx_moderator,@qx_token,@qx_request,@qx_confirmation)"
+        : "CALL sp_QuestAdminPreviewReset(@qx_id,@qx_scope,@qx_moderator)";
+    ResetResult result{};
+    std::exception_ptr invalid;
+    results(statement, command, [&](sql::ResultSet& row) {
+        try {
+            requireRow(row);
+            if (row.getMetaData()->getColumnCount() != (options ? 9u : 12u))
+                throw std::runtime_error("Unexpected reset columns");
+            result.questId = requiredText(row, "QuestId");
+            result.scope = requiredText(row, "Scope");
+            result.questVersion = countValue(row, "QuestVersion");
+            result.activeExcluded = countValue(row, "ActiveExcluded");
+            result.historyRecords = countValue(row, "HistoryRecords");
+            if (result.questId != request.questId || result.scope != request.scope ||
+                !result.questVersion || result.questVersion > UINT32_MAX)
+                throw std::runtime_error("Invalid reset metadata");
+            if (options) {
+                ResetOutcome outcome{requiredText(row, "RequestId"), countValue(row, "ResetCharacters"),
+                                     optionalFlag(row, "ModeratorReset").value(), optionalFlag(row, "Replayed").value()};
+                if (outcome.requestId != options->requestId)
+                    throw std::runtime_error("Unexpected reset request ID");
+                result.details = std::move(outcome);
+            } else {
+                ResetPreview preview{requiredText(row, "CurrentStatus"), optionalFlag(row, "CanAbandon").value(),
+                                     countValue(row, "EligibleCharacters"), countValue(row, "DependentQuests"),
+                                     optionalFlag(row, "CanReset").value(), requiredText(row, "ReasonCode"),
+                                     requiredText(row, "ImpactToken")};
+                const auto& status = preview.currentStatus;
+                const auto& reason = preview.reasonCode;
+                const bool validStatus = request.scope == "Self"
+                    ? status == "None" || status == "HistoryOnly" || status == "Active" ||
+                      status == "Completed" || status == "Failed" || status == "Expired" || status == "Abandoned"
+                    : status == "AllCompleted";
+                if (!validStatus || !resetTokenValid(preview.impactToken) || preview.canReset != (reason == "OK") ||
+                    (reason != "OK" && reason != "ACTIVE_ATTEMPT" && reason != "NOTHING_TO_RESET" &&
+                     reason != "RESET_TOO_LARGE"))
+                    throw std::runtime_error("Invalid reset preview");
+                result.details = std::move(preview);
+            }
+            if (row.next()) throw std::runtime_error("Multiple reset rows");
+        } catch (...) {
+            // Finish consuming the CALL before surfacing malformed output.
+            invalid = std::current_exception();
+            while (row.next()) {}
+        }
+    });
+    clearReset(statement);
+    if (invalid) std::rethrow_exception(invalid);
     return result;
 }
 

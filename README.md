@@ -40,6 +40,15 @@ loads the same file and checks the local HTTP endpoint `/health` with curl.
 It checks the process only. Test Apache HTTPS separately and use `/ready`
 for database readiness.
 
+Run `make StartServerBackground` to build, load the same `.env` and start
+DaraApi with `nohup`. It prints the process ID and appends stdout and stderr
+to `log/DaraApi.log`. Use `tail -f log/DaraApi.log` to follow the log and
+`kill <PID>` to stop the background process.
+
+`make run`, `make StartServer` and `make StartServerBackground` share one
+`flock` lock per checkout. Stop the running server before switching modes,
+even if you change ports. The lock releases automatically when DaraApi exits.
+
 DaraApi always binds to `127.0.0.1` and ignores legacy `DARA_API_HOST` values.
 Apache on the same host handles certificates and HTTPS. For example, with
 `DARA_API_PORT=9025`, proxy the required paths from the HTTPS virtual host
@@ -153,6 +162,7 @@ The MySQL account needs EXECUTE on
 `sp_QuestAdminSave`, `sp_QuestAdminSetEnabled`, `sp_QuestGetVersions`,
 `sp_QuestGetVersion` and `sp_QuestGetRewards`, plus SELECT on
 `Timeline`. The legacy quest endpoint keeps its existing permissions.
+[PreviewQuestReset and ResetQuestProgress](docs/QuestXReset.md) use the signed character name and require EXECUTE on `sp_QuestAdminPreviewReset` and `sp_QuestAdminResetProgress`.
 The migration routes additionally require EXECUTE on `sp_QuestAdminPreviewSaveImpact`
 and `sp_QuestAdminSaveWithMigration` once Windows supplies them. The integration
 suite loads test doubles for those two procedures only in its disposable database.

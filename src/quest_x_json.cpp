@@ -503,6 +503,33 @@ Response serialize(const SaveResult& result)
     return finish(out, result.created ? 201 : 200);
 }
 
+Response serialize(const ResetResult& result)
+{
+    Json out(json_object_new_object(), json_object_put);
+    put(out.get(), "questId", result.questId);
+    put(out.get(), "questVersion", result.questVersion);
+    put(out.get(), "scope", result.scope);
+    put(out.get(), "activeExcluded", result.activeExcluded);
+    put(out.get(), "historyRecords", result.historyRecords);
+    if (auto* preview = std::get_if<ResetPreview>(&result.details)) {
+        put(out.get(), "currentStatus", preview->currentStatus);
+        put(out.get(), "canAbandon", preview->canAbandon);
+        put(out.get(), "eligibleCharacters", preview->eligibleCharacters);
+        put(out.get(), "dependentQuests", preview->dependentQuests);
+        put(out.get(), "canReset", preview->canReset);
+        put(out.get(), "reasonCode", preview->reasonCode);
+        put(out.get(), "impactToken", preview->impactToken);
+    } else {
+        const auto& outcome = std::get<ResetOutcome>(result.details);
+        put(out.get(), "requestId", outcome.requestId);
+        put(out.get(), "resetCharacters", outcome.resetCharacters);
+        put(out.get(), "moderatorReset", outcome.moderatorReset);
+        put(out.get(), "replayed", outcome.replayed);
+    }
+    // Reset successes have an exact flat contract. Errors still use the admin envelope.
+    return {200, json_object_to_json_string_ext(out.get(), JSON_C_TO_STRING_PLAIN)};
+}
+
 Response serialize(const SaveImpact& result)
 {
     Json out(json_object_new_object(), json_object_put);

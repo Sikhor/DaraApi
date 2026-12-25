@@ -140,7 +140,7 @@ Route route(std::string_view target, bool get)
 
 bool writePath(std::string_view path)
 {
-    return path == previewPath || path == migrationPath || path == refreshPath ||
+    return path == resetPreviewPath || path == resetPath || path == previewPath || path == migrationPath || path == refreshPath ||
            path == "/api/QuestXAdmin/SaveQuest" || path == "/api/QuestXAdmin/ValidateQuest" ||
            path == "/api/QuestXAdmin/SetEnabled";
 }
@@ -178,6 +178,63 @@ bool requestUuid(std::string_view id)
     return true;
 }
 
+// After syntax validation, reject strings json-c can change silently:
+// truncated NUL keys, unpaired UTF-16 surrogates and unescaped controls.
+bool validResetStrings(std::string_view body)
+{
+    bool quoted = false, highSurrogate = false;
+    for (size_t i = 0; i < body.size(); ++i) {
+        if (highSurrogate && body.substr(i, 2) != "\\u") return false;
+        if (body[i] == '"') quoted = !quoted;
+        if (quoted && static_cast<unsigned char>(body[i]) < 0x20) return false;
+        if (body[i] != '\\') continue;
+        if (++i == body.size()) return false;
+        if (body[i] != 'u') continue;
+        unsigned cp;
+        const auto digits = body.substr(i + 1, 4);
+        if (digits.size() != 4 || std::from_chars(digits.begin(), digits.end(), cp, 16).ptr != digits.end() ||
+            cp == 0 || highSurrogate != (cp >= 0xdc00 && cp <= 0xdfff)) return false;
+        highSurrogate = cp >= 0xd800 && cp <= 0xdbff;
+        i += 4;
+    }
+    return !highSurrogate;
+}
+
+Route parseReset(json_object* root, bool execute, const std::string& moderator)
+{
+    if (moderator.empty() || moderator.find('\0') != std::string::npos)
+        return error(403, "MODERATOR_REQUIRED", "Moderator identity required.");
+    auto invalid = [] { return error(400, "INVALID_REQUEST", "Invalid quest reset request."); };
+    if (json_object_object_length(root) != (execute ? 5 : 2)) return invalid();
+    auto field = [&](const char* name) { return json_object_object_get(root, name); };
+    if (!textField(field("questId"), 255) || !textField(field("scope"), 255)) return invalid();
+    QuestReset request{json_object_get_string(field("questId")), json_object_get_string(field("scope")),
+                       moderator, std::nullopt};
+    const auto& id = request.questId;
+    if (id.empty()) return invalid();
+    auto it = id.begin();
+    while (it != id.end()) {
+        const bool first = it == id.begin();
+        auto cp = boost::locale::utf::utf_traits<char>::decode(it, id.end());
+        if ((first || it == id.end()) && boost::spirit::ucd::is_white_space(cp)) return invalid();
+    }
+    if (request.scope != "Self" && request.scope != "AllCompleted")
+        return error(400, "RESET_SCOPE_INVALID", "Use Self or AllCompleted.");
+    if (execute) {
+        if (!textField(field("requestId"), 36) || !requestUuid(json_object_get_string(field("requestId"))))
+            return invalid();
+        if (!textField(field("impactToken"), 64) || !resetTokenValid(json_object_get_string(field("impactToken"))))
+            return error(400, "IMPACT_TOKEN_INVALID", "Invalid quest impact token.");
+        if (!textField(field("confirmation"), 255) ||
+            json_object_get_string(field("confirmation")) != (request.scope == "Self" ? std::string{} : id))
+            return error(400, "RESET_CONFIRMATION_INVALID", "Invalid reset confirmation.");
+        request.options = ResetOptions{json_object_get_string(field("impactToken")),
+                                       json_object_get_string(field("requestId")),
+                                       json_object_get_string(field("confirmation"))};
+    }
+    return Query{std::move(request)};
+}
+
 void factionWarnings(json_object* array, const char* path, std::vector<std::string>& warnings)
 {
     if (!json_object_is_type(array, json_type_array)) return;
@@ -189,7 +246,7 @@ void factionWarnings(json_object* array, const char* path, std::vector<std::stri
 }
 } // namespace
 
-Route parseWrite(std::string_view path, const std::string& body)
+Route parseWrite(std::string_view path, const std::string& body, const std::string& moderator)
 {
     std::unique_ptr<json_tokener, decltype(&json_tokener_free)> parser(json_tokener_new(), json_tokener_free);
     if (!parser) throw std::bad_alloc();
@@ -201,10 +258,16 @@ Route parseWrite(std::string_view path, const std::string& body)
         !json_object_is_type(root.get(), json_type_object))
         return error(400, "INVALID_REQUEST", "Expected a JSON object.");
 
-    if ((path == previewPath || path == migrationPath) &&
+    const bool reset = path == resetPreviewPath || path == resetPath;
+    if ((reset || path == previewPath || path == migrationPath) &&
         memberCount(body) != memberCount(json_object_to_json_string_ext(root.get(), JSON_C_TO_STRING_PLAIN)))
         return error(400, "INVALID_REQUEST", "Duplicate JSON fields are not allowed.");
 
+    if (reset) {
+        if (!validResetStrings(body))
+            return error(400, "INVALID_REQUEST", "Invalid quest reset request.");
+        return parseReset(root.get(), path == resetPath, moderator);
+    }
     if (path == refreshPath) {
         if (json_object_object_length(root.get()) != 0)
             return error(400, "INVALID_REQUEST", "Expected an empty JSON object.");

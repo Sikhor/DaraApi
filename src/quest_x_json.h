@@ -11,6 +11,7 @@ Response serialize(const LootSystemStatus&);
 Response serialize(const MobLootOverview&);
 Response serialize(const QuestXAdminReferenceData& data);
 Response error(unsigned status, const char* code, const char* message);
+Response serialize(const ResetResult&);
 Response serialize(const SaveResult&);
 Response serialize(const SaveImpact&);
 Response serialize(const MigrationResult&);
