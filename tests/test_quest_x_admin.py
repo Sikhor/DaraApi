@@ -131,6 +131,21 @@ def check(port, sql):
     assert request('/ready', token=None) == {'status': 'ok'}
     request('/ready', 403, token=None, extra={'X-Forwarded-Proto': 'https'})
     now = int(time.time())
+    # Admin clock tolerance applies only to iat, never to exp or nbf.
+    for lifetime in (1, 60, 299, 300):
+        issued = int(time.time()) + 30
+        request('GetQuests', token=bearer(roles=['quest_admin'], iat=issued, exp=issued+lifetime))
+    for issued, expires, extra in [
+            (now, now, {}), (now, now-1, {}), (now, now+301, {}),
+            (now-301, now-1, {}), (now+35, now+335, {}), (now, now+300, {'nbf': now+20})]:
+        invalid = bearer(roles=['quest_admin'], iat=issued, exp=expires, **extra)
+        assert request('GetQuests', 401, token=invalid)['errorCode'] == 'UNAUTHORIZED'
+    long_token = bearer(roles=['quest_admin'], iat=now, exp=now+301)
+    request('SaveQuest', 401, '{}', token=long_token)
+    request('AdminSyncMobCatalog', 401, '{}', token=long_token)
+    # The legacy route still authenticates longer tokens before comparing character names.
+    request('/QuestGetOpen', 403, '{"charName":"nobody"}', token=long_token)
+    request('GetQuests', 403, token=bearer(roles=['dara_admin']))
     for invalid in [None, 'Basic abc', 'Bearer malformed', bearer(key='wrong'),
                     bearer(aud='dara-chat'), bearer(iss='other'), bearer(alg='none'),
                     bearer(iat=now-300, exp=now-60), bearer(nbf=now+120), bearer(iat=now+90),
@@ -208,6 +223,7 @@ def check(port, sql):
         assert other['requirements'] == [] and other['timelineId'] is None
         assert other['rewards'] == dict(guaranteed=[], selectable=[], factionRewards=[])
         refs = request('GetReferenceData')
+        assert refs['exclusiveQuestRewards'] == []
         assert any(f['factionId'] == 'Old' and f['isActive'] is False for f in refs['factions'])
         assert any(t['timelineId'] == 'Command Center' for t in refs['timelines'])
         assert 'Weekly' in refs['repeatTypes'] and 'FactionMaximum' in refs['requirementTypes']
@@ -403,6 +419,53 @@ def check(port, sql):
     assert request('/ready') == {'status': 'ok'}
 
     check_migration(request, post, sql, q)
+    check_acquisition(request, post, sql, q)
+
+
+def check_acquisition(request, post, sql, quest):
+    refs = 'GetReferenceData'
+    request(refs, 401, token=None)
+    owner = 'MS_DetailedCheckNewArrivals'
+    shield = 'BordgerShield000'
+    sql(f"INSERT INTO MockExclusiveRewards VALUES ('{shield}','{owner}'),(' MiXeD 雪 ',' Quest_X ')")
+    assert request(refs)['exclusiveQuestRewards'] == [
+        dict(itemId=' MiXeD 雪 ', questId=' Quest_X '), dict(itemId=shield, questId=owner)]
+
+    def draft(name, item, version):
+        doc = deepcopy(quest)
+        doc['questId'] = name
+        doc['rewards']['selectable'][0]['rewardId'] = item
+        return dict(quest=doc, expectedVersion=version)
+
+    for item, code, message in [
+            ('ApprenticeStaff', 'QUEST_REWARD_NOT_ALLOWED', 'ApprenticeStaff is not allowed as a quest reward.'),
+            (shield, 'QUEST_REWARD_RESERVED', f'{shield} is already assigned to {owner}.'),
+            ('BadDiagnostic', 'QUEST_REWARD_NOT_ALLOWED', 'This item is not allowed as a quest reward.')]:
+        for name in ('OtherQuest', 'DirectSignal'):
+            invalid = post('ValidateQuest', draft(name, item, 0))
+            assert invalid['valid'] is False and len(invalid['warnings']) == 2, invalid
+            assert invalid['errors'] == [dict(code=code, message=message)], invalid
+        failure = dict(success=False, errorCode=code, message=message)
+        assert post('SaveQuest', draft('OtherQuest', item, 0), 422) == failure
+        migration = draft('OtherQuest', item, 3)
+        assert post('PreviewSaveImpact', migration, 422) == failure
+        migration.update(migrationPolicy='UpdateActive', impactToken='a'*64, requestId=str(uuid.uuid4()))
+        assert post('SaveQuestWithMigration', migration, 422) == failure
+
+    post('SaveQuest', draft(owner, shield, 0), 201)
+    existing = request('GetQuest?questId=' + owner)['quest']
+    assert existing['rewards']['selectable'][0]['rewardId'] == shield
+    update = dict(quest=existing, expectedVersion=1)
+    assert post('ValidateQuest', update)['valid']
+    assert post('SaveQuest', update)['questVersion'] == 2
+
+    sql(f"INSERT INTO MockExclusiveRewards VALUES ('{shield}','OtherQuest')")
+    failure = dict(success=False, errorCode='INTERNAL_ERROR', message='Could not complete the request.')
+    assert request(refs, 500) == failure
+    sql("DELETE FROM MockExclusiveRewards")
+    assert request(refs)['exclusiveQuestRewards'] == []
+    sql("DROP TABLE MockExclusiveRewards")
+    assert request(refs, 500) == failure
 
 
 def check_migration(request, post, sql, quest):
@@ -527,7 +590,8 @@ def fixture_bytes(path):
     if path.name != 'MySQLCreateQuests.sql':
         return path.read_bytes()
     # Mock the extended result sets only when loading the older SQL snapshot into private MySQL.
-    snapshot = path.read_text()
+    snapshot = path.read_text().replace('CREATE PROCEDURE sp_QuestAdminValidate(',
+                                         'CREATE PROCEDURE MockSnapshotValidate(')
     snapshot = snapshot.replace(' AS StepCount\n', ' AS StepCount,q.QuestType\n')
     snapshot = snapshot.replace('v.QuestVersion,q.IsEnabled\nFROM Quests q JOIN QuestVersions',
                                 'v.QuestVersion,q.IsEnabled,v.QuestType\nFROM Quests q JOIN QuestVersions')
@@ -545,7 +609,8 @@ def run(sock):
         GRANT EXECUTE ON test_quest_x_admin.* TO 'qx_http'@'localhost';
         SET GLOBAL time_zone='+05:00';""", text=True, check=True)
     for path in [ROOT / 'SQLLookup/MySQLCreateFactions.sql', ROOT / 'SQLLookup/MySQLCreateQuests.sql',
-                 FIXTURE, ROOT / 'tests/fixtures/quest_x_migration_mock.sql', ROOT / 'tests/fixtures/mob_loot_overview.sql']:
+                 FIXTURE, ROOT / 'tests/fixtures/quest_x_acquisition_mock.sql',
+                 ROOT / 'tests/fixtures/quest_x_migration_mock.sql', ROOT / 'tests/fixtures/mob_loot_overview.sql']:
         subprocess.run(mysql + ['test_quest_x_admin'], input=fixture_bytes(path), check=True,
                        stdout=subprocess.DEVNULL)
     subprocess.run(mysql, input=b"GRANT SELECT ON test_quest_x_admin.Timeline TO 'qx_http'@'localhost';",

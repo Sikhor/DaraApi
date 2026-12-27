@@ -82,9 +82,15 @@ struct QuestXAdminTimeline {
     std::string timeline{};
 };
 
+struct ExclusiveQuestReward {
+    std::string itemId;
+    std::string questId;
+};
+
 struct QuestXAdminReferenceData {
     std::vector<QuestXAdminFaction> factions{};
     std::vector<QuestXAdminTimeline> timelines{};
+    std::vector<ExclusiveQuestReward> exclusiveQuestRewards{};
 };
 
 struct QuestXAdminListRequest {
@@ -204,7 +210,7 @@ struct MigrationResult {
     std::int64_t activeAttemptCount, updatedAttemptCount, resetAttemptCount,
                  unchangedAttemptCount, resetObjectiveCount;
 };
-struct Issue { const char* code; const char* message; };
+struct Issue { const char* code; std::string message; };
 using Query = std::variant<QuestXAdminListRequest, GetQuest, GetQuestTree, GetReferenceData, GetMobLootOverview, GetVersions, GetVersion,
                            ValidateQuest, SaveQuest, SetEnabled, QuestReset>;
 

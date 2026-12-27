@@ -18,6 +18,7 @@ BEGIN
         OR JSON_CONTAINS_PATH(draft,'one','$.moderator','$.modifiedBy','$.questVersion') THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='private diagnostic';
     END IF;
+    CALL MockRewardSignal(JSON_UNQUOTE(JSON_EXTRACT(draft,'$.rewards.selectable[0].rewardId')), q);
     IF expected <> 3 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='QUEST_VERSION_CONFLICT'; END IF;
     IF q='Missing' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='QUEST_NOT_FOUND'; END IF;
     IF q='Invalid' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='INVALID_QUEST_STEP'; END IF;
@@ -45,6 +46,7 @@ BEGIN
     DECLARE n INT DEFAULT IF(q='Empty',0,20);
     DECLARE payloadDoc JSON DEFAULT JSON_ARRAY(draft,expected,actor,commentText,policy,progress,impact);
     IF @@session.time_zone <> '+00:00' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='wrong timezone'; END IF;
+    CALL MockRewardSignal(JSON_UNQUOTE(JSON_EXTRACT(draft,'$.rewards.selectable[0].rewardId')), q);
     IF expected <> 3 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='QUEST_VERSION_CONFLICT'; END IF;
     IF impact IN ('IMPACT_CHANGED','MIGRATION_PERMISSION_DENIED','MIGRATION_TOO_LARGE',
                   'MIGRATION_POLICY_INVALID','private diagnostic') THEN

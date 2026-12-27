@@ -56,6 +56,9 @@ to `http://127.0.0.1:9025`. Keep API routes off the plain HTTP virtual host.
 Restrict QuestXAdmin to authorized users at Apache before exposing it.
 The HTTP examples below are local checks using the default port.
 
+See [DaraAdmin inventory](docs/DaraAdmin.md) and [item acquisition management](docs/DaraAdmin.md#item-acquisition-management)
+for the 300-second maximum token lifetime, optional customer header, API contracts and deployment steps.
+
 ## Bearer tokens
 
 Configure a dedicated random secret of at least 32 bytes on the issuer and
@@ -73,8 +76,8 @@ switching the API because anonymous quest requests will receive HTTP 401.
 | --- | --- |
 | `iss` | `dara-game-server` |
 | `aud` | `dara-api` or an array containing it |
-| `iat`, `exp` | Integer Unix seconds, expiration after issuance |
-| `nbf` | Optional integer Unix seconds. Time checks allow 30 seconds of skew |
+| `iat`, `exp` | Integer Unix seconds, expiration after issuance. QuestXAdmin and DaraAdmin require a lifetime of 1–300 seconds and accept issuance up to 30 seconds ahead. |
+| `nbf` | Optional integer Unix seconds. Both admin APIs enforce strict expiration and `nbf`. `/QuestGetOpen` retains 30 seconds of skew for all time checks. |
 | `characterName` | Nonempty string matching the player exactly |
 | `roles` | Optional string array. All QuestXAdmin operations require `quest_admin` |
 
@@ -159,13 +162,14 @@ They require the signed `quest_admin` role. Set `DARA_QUEST_ADMIN_ACTOR` to a no
 to 255 characters (default `DaraApi`) for audit records. Quest writers share this label.
 The MySQL account needs EXECUTE on
 `sp_QuestAdminList`, `sp_QuestAdminGetTree`, `sp_QuestAdminGet`, `sp_FactionGetAll`, `sp_GetMobLootOverview`, `sp_QuestAdminValidate`,
-`sp_QuestAdminSave`, `sp_QuestAdminSetEnabled`, `sp_QuestGetVersions`,
+`sp_QuestAdminGetExclusiveRewards`, `sp_QuestAdminSave`, `sp_QuestAdminSetEnabled`, `sp_QuestGetVersions`,
 `sp_QuestGetVersion` and `sp_QuestGetRewards`, plus SELECT on
 `Timeline`. The legacy quest endpoint keeps its existing permissions.
 [PreviewQuestReset and ResetQuestProgress](docs/QuestXReset.md) use the signed character name and require EXECUTE on `sp_QuestAdminPreviewReset` and `sp_QuestAdminResetProgress`.
 The migration routes additionally require EXECUTE on `sp_QuestAdminPreviewSaveImpact`
-and `sp_QuestAdminSaveWithMigration` once Windows supplies them. The integration
-suite loads test doubles for those two procedures only in its disposable database.
+and `sp_QuestAdminSaveWithMigration`. The integration suite uses test doubles for
+migration and [Phase 4 reward acquisition](docs/QuestXAdmin.md#phase-4-deployment)
+in its disposable database.
 
 Run unit tests after `make build` with `ctest --test-dir build --output-on-failure`.
 For HTTP integration tests, run `python3 tests/test_quest_x_admin.py build/DaraApi`

@@ -9,6 +9,9 @@ Remote clients must use HTTPS through Apache. DaraApi accepts HTTP only on loopb
 The eight read endpoints accept GET requests with UTF-8 URL-encoded query parameters and no body.
 All QuestXAdmin endpoints require `Authorization: Bearer <JWT>` with the signed
 `quest_admin` role and `dara-api` audience. See [token requirements](../README.md#bearer-tokens).
+Use integer Unix seconds with `1 <= exp - iat <= 300`. As with DaraAdmin, the
+API accepts `iat` up to 30 seconds ahead. It rejects expired tokens immediately
+and requires `nbf <= now` when `nbf` is present. Renew tokens before expiration.
 Prefix paths below with `https://gameinfo.daraempire.com/api/v001/daraapi`.
 Missing or invalid credentials return HTTP 401 with `WWW-Authenticate: Bearer`.
 A valid token without that role returns HTTP 403. Both use the error envelope below.
@@ -471,6 +474,13 @@ shortened here. Display inactive factions for existing data and disable them
 for new selections. Timelines come from the Timeline table. Other game catalogs
 such as actions, classes, zones and reward IDs have no authoritative list here.
 
+`exclusiveQuestRewards` lists current exclusive assignments only. Each request
+reads `sp_QuestAdminGetExclusiveRewards()` and returns the original spelling of
+both IDs. No assignments yields `[]`. Repeated identical pairs appear once.
+Conflicting owners for one exact item ID or missing IDs produce HTTP 500
+(`INTERNAL_ERROR`). A failed lookup fails the request (500 or 503).
+Refresh after publication. An existing quest can keep its own reward.
+
 ```json
 {
   "success": true,
@@ -513,6 +523,12 @@ such as actions, classes, zones and reward IDs have no authoritative list here.
     {
       "timelineId": "Command Center",
       "timeline": "Destroy their Command Line"
+    }
+  ],
+  "exclusiveQuestRewards": [
+    {
+      "itemId": "BordgerShield000",
+      "questId": "MS_DetailedCheckNewArrivals"
     }
   ]
 }
@@ -593,6 +609,40 @@ Warnings identify faction configuration that lacks runtime support.
 ```json
 {"success":true,"valid":false,"errors":[{"code":"INVALID_QUEST_SETTINGS","message":"Check objectives, reset settings and prerequisites."}],"warnings":[{"code":"FACTION_RUNTIME_UNAVAILABLE","field":"requirements[0]","message":"Faction reputation is currently configuration only."}]}
 ```
+
+### Reward acquisition errors
+
+MySQL enforces acquisition rules. `QUEST_REWARD_NOT_ALLOWED` means the item's
+acquisition type disallows quest rewards. `QUEST_REWARD_RESERVED` means a
+different quest owns the exclusive reward. For either code, `ValidateQuest`
+returns HTTP 200 with `success: true`, `valid: false`, the issue in
+`errors[0].code` and `errors[0].message`, and the usual `warnings` array.
+
+The following POST routes return HTTP 422 for either rejection.
+
+- `/api/QuestXAdmin/SaveQuest` (includes publication)
+- `/api/QuestXAdmin/PreviewSaveImpact`
+- `/api/QuestXAdmin/SaveQuestWithMigration`
+
+```json
+{"success":false,"errorCode":"QUEST_REWARD_RESERVED","message":"BordgerShield000 is already assigned to MS_DetailedCheckNewArrivals."}
+```
+
+Branch on the code. Display messages may omit identifiers if the database
+diagnostic cannot be safely formatted.
+
+### Phase 4 deployment
+
+1. Verify the prepared Phase 4 validation, publication and migration procedures
+   are installed. Confirm the API database account can execute
+   `CALL sp_QuestAdminGetExclusiveRewards();` and gets `ItemId` and `QuestId`.
+   The integration fixtures are for disposable databases only.
+2. Run `make build`. Replace the running API using the existing service manager
+   or stop the previous background process and run `make StartServerBackground`.
+3. Run `make CheckServer` and check `GET /ready`. Through the HTTPS proxy,
+   use a moderator token to verify `GET /api/QuestXAdmin/GetReferenceData`
+   against the procedure output and exercise `POST /api/QuestXAdmin/ValidateQuest`
+   with a known reserved reward on another quest.
 
 ## POST /api/QuestXAdmin/SaveQuest
 

@@ -1,4 +1,5 @@
 #include "auth.h"
+#include "dara_admin.h"
 #include "mob_catalog.h"
 #include "quest.h"
 #include "quest_x_admin_controller.h"
@@ -167,7 +168,7 @@ public:
               {"hostName", sql::SQLString(environment("DARA_DB_URI", "tcp://127.0.0.1:3306"))},
               {"userName", sql::SQLString(required_environment("DARA_DB_USER"))},
               {"password", sql::SQLString(required_environment("DARA_DB_PASSWORD"))},
-              {"schema", sql::SQLString(required_environment("DARA_DB_NAME"))},
+              {"schema", sql::SQLString(schema_)},
               {"OPT_CHARSET_NAME", sql::SQLString("utf8mb4")},
               {"OPT_CONNECT_TIMEOUT", 3},
               {"OPT_READ_TIMEOUT", 3},
@@ -202,6 +203,23 @@ public:
         });
     }
 
+    bool acquisition(const dara_admin::Acquisition& request, quest_x::Response& response) const
+    {
+        return run_statement("DaraAdmin acquisition", [&](sql::Statement& statement) {
+            response = dara_admin::acquisition(statement, request);
+            return true;
+        }, &response, nullptr, std::nullopt, dara_admin::acquisitionError);
+    }
+
+    bool inventory(const std::atomic_bool& cancelled, std::string& body) const
+    {
+        if (cancelled || !beast::iequals(schema_, "dara")) return false;
+        return run_statement("sp_DaraAdminGetInventoryClass", [&](sql::Statement& statement) {
+            body = dara_admin::inventory(statement, cancelled);
+            return !cancelled;
+        });
+    }
+
     bool admin(const quest_x::Query& query, quest_x::Response& response) const
     {
         try {
@@ -209,6 +227,9 @@ public:
                 response = quest_x::execute(statement, query, actor_);
                 return true;
             }, &response);
+        } catch (quest_x::ValidationFailure& failure) {
+            response = std::move(failure.response);
+            return true;
         } catch (const quest_x::VersionConflict&) {
             // The failed CALL discarded its connection. Read current metadata without retrying the save.
             const auto& save = std::get<quest_x::SaveQuest>(query);
@@ -341,7 +362,8 @@ private:
     template <typename Run>
     bool run_statement(const char* operation, Run run, quest_x::Response* admin_response = nullptr,
                        mob::Result* mobs = nullptr,
-                       std::optional<quest_x::LootOperation> loot = std::nullopt) const
+                       std::optional<quest_x::LootOperation> loot = std::nullopt,
+                       decltype(&quest_x::databaseError) map_error = quest_x::databaseError) const
     {
         const auto started = std::chrono::steady_clock::now();
         const auto elapsed = [started] {
@@ -382,7 +404,7 @@ private:
             if (mobs) mobs->response = mob::databaseError(error);
             if (admin_response) {
                 *admin_response = loot && phase == std::string_view("query")
-                    ? quest_x::lootSystemError(*loot, error) : quest_x::databaseError(error);
+                    ? quest_x::lootSystemError(*loot, error) : map_error(error);
             }
             log(true, "MySQL ", operation, ' ', phase, " failed after ", elapsed(),
                 " ms (code ", error.getErrorCode(), ", SQLSTATE ", error.getSQLState(),
@@ -392,6 +414,7 @@ private:
     }
 
     const std::string actor_ = environment("DARA_QUEST_ADMIN_ACTOR", "DaraApi");
+    const std::string schema_ = required_environment("DARA_DB_NAME");
     const sql::ConnectOptionsMap options_;
     sql::mysql::MySQL_Driver& driver_;
 };
@@ -510,6 +533,9 @@ struct MobLimits {
 
 struct HttpServices {
     auth::Verifier user;
+    auth::Verifier quest_admin;
+    auth::Verifier dara;
+    std::string customer_guid;
     auth::ServerVerifier server;
     std::string cursor_key;
     std::unique_ptr<DatabaseWorkers> player_workers;
@@ -536,6 +562,8 @@ public:
                     self->player_too_large();
                 } else if (error == http::error::body_limit && request_path(self->parser_.get()) == mob_path) {
                     if (self->authorize(true)) self->mob_too_large();
+                } else if (error == http::error::body_limit && self->acquisition_write()) {
+                    self->read_dara();
                 } else if (error == http::error::body_limit && self->admin_write_path()) {
                     self->admin_too_large();
                 } else if (error == http::error::body_limit &&
@@ -573,7 +601,8 @@ private:
         const auto header = request[http::field::authorization];
         if (request.count(http::field::authorization) == 1 &&
             beast::iequals(header.substr(0, 7), "Bearer ")) {
-            identity_ = services_.user(std::string(header.substr(7)));
+            const auto& verifier = admin ? services_.quest_admin : services_.user;
+            identity_ = verifier(std::string(header.substr(7))).identity;
         }
         if (identity_ && (!admin || identity_->quest_admin)) return true;
         deny(admin, identity_.has_value());
@@ -584,6 +613,8 @@ private:
     {
         const auto& request = parser_.get();
         const auto path = request_path(request);
+        if (path == dara_admin::inventory_path || path == dara_admin::acquisition_path || acquisition_write())
+            return read_dara();
         if (path.starts_with("/api/QuestXPlayer/")) {
             read_player(path);
             return;
@@ -608,31 +639,7 @@ private:
             deny(false, true);
             return;
         }
-        if (admin_write_path()) {
-            if (request.method() != http::verb::post) {
-                write_admin(quest_x::error(405, "METHOD_NOT_ALLOWED", "Use POST for this endpoint."));
-            } else if (path == quest_x::refreshPath &&
-                       (request.count("X-Forwarded-Proto") != 1 ||
-                        !beast::iequals(request["X-Forwarded-Proto"], "https"))) {
-                write_admin(quest_x::error(403, "HTTPS_REQUIRED", "Use HTTPS."));
-            } else if (!beast::iequals(request[http::field::content_type].substr(
-                           0, request[http::field::content_type].find(';')), "application/json")) {
-                write_admin(quest_x::error(415, "UNSUPPORTED_MEDIA_TYPE", "Use application/json."));
-            } else if (request.target().find('?') != beast::string_view::npos) {
-                write_admin(quest_x::error(400, "INVALID_QUERY_PARAMETERS", "Use the JSON request body."));
-            } else if (parser_.is_done()) {
-                parse_admin_body();
-            } else {
-                stream_.expires_after(std::chrono::seconds(5));
-                http::async_read(stream_, buffer_, parser_,
-                    [self = shared_from_this()](beast::error_code error, std::size_t) {
-                        if (!error) self->parse_admin_body();
-                        else if (error == http::error::body_limit) self->admin_too_large();
-                        else self->write_admin(quest_x::error(400, "INVALID_REQUEST", "Invalid request body."));
-                    });
-            }
-            return;
-        }
+        if (admin_write_path()) return read_admin_write();
         auto target = request.target();
         auto admin = quest_x::route({target.data(), target.size()}, request.method() == http::verb::get);
         if (!std::holds_alternative<std::monostate>(admin)) {
@@ -663,6 +670,126 @@ private:
             return;
         }
         write_response(Readiness::available);
+    }
+
+    void read_admin_write()
+    {
+        const auto& request = parser_.get();
+        const auto path = request_path(request);
+        if (request.method() != http::verb::post) {
+            write_admin(quest_x::error(405, "METHOD_NOT_ALLOWED", "Use POST for this endpoint."));
+        } else if (path == quest_x::refreshPath &&
+                   (request.count("X-Forwarded-Proto") != 1 ||
+                    !beast::iequals(request["X-Forwarded-Proto"], "https"))) {
+            write_admin(quest_x::error(403, "HTTPS_REQUIRED", "Use HTTPS."));
+        } else if (!beast::iequals(request[http::field::content_type].substr(
+                       0, request[http::field::content_type].find(';')), "application/json")) {
+            write_admin(quest_x::error(415, "UNSUPPORTED_MEDIA_TYPE", "Use application/json."));
+        } else if (request.target().find('?') != beast::string_view::npos) {
+            write_admin(quest_x::error(400, "INVALID_QUERY_PARAMETERS", "Use the JSON request body."));
+        } else if (parser_.is_done()) {
+            parse_admin_body();
+        } else {
+            stream_.expires_after(std::chrono::seconds(5));
+            http::async_read(stream_, buffer_, parser_,
+                [self = shared_from_this()](beast::error_code error, std::size_t) {
+                    if (!error) self->parse_admin_body();
+                    else if (error == http::error::body_limit) self->admin_too_large();
+                    else self->write_admin(quest_x::error(400, "INVALID_REQUEST", "Invalid request body."));
+                });
+        }
+    }
+
+    bool acquisition_write() const
+    {
+        const auto path = request_path(parser_.get());
+        return path == dara_admin::update_path || path == dara_admin::reset_path;
+    }
+
+    void submit_acquisition(dara_admin::Parsed parsed)
+    {
+        if (auto* error = std::get_if<quest_x::Response>(&parsed)) return write_admin(*error);
+        if (!database_.submit<quest_x::Response>(
+                [query = std::get<dara_admin::Acquisition>(std::move(parsed))]
+                (const Database& database, quest_x::Response& response) {
+                    return database.acquisition(query, response);
+                },
+                [self = shared_from_this()](bool, quest_x::Response response) {
+                    if (!response.status) response = quest_x::error(500, "DATABASE_ERROR",
+                        "Could not confirm the item acquisition policy.");
+                    self->write_admin(response);
+                })) write_admin(quest_x::error(503, "DATABASE_BUSY", "Database busy."));
+    }
+
+    void reject_dara(const char* reason, unsigned status = 401)
+    {
+        const auto path = request_path(parser_.get());
+        log(false, "DaraAdmin ", path.substr(path.rfind('/') + 1), " rejected status=", status, " reason=", reason);
+        if (std::string_view(reason) == "HTTPS_REQUIRED")
+            return write_admin(quest_x::error(403, "HTTPS_REQUIRED", "Use HTTPS."));
+        if (status == 401)
+            return write_admin(quest_x::error(401, "UNAUTHORIZED", "A valid bearer token is required."));
+        write_admin(quest_x::error(403, "FORBIDDEN", "Dara administrator access required."));
+    }
+
+    void read_dara()
+    {
+        const auto& request = parser_.get();
+        const auto count = request.count(http::field::authorization);
+        if (!count) return reject_dara("AUTH_HEADER_MISSING");
+        if (count != 1) return reject_dara("AUTH_HEADER_DUPLICATE");
+        const auto header = request[http::field::authorization];
+        if (!beast::iequals(header.substr(0, 7), "Bearer ") || header.size() <= 7)
+            return reject_dara("AUTH_HEADER_INVALID");
+
+        auto verified = services_.dara(std::string(header.substr(7)));
+        if (!verified.identity) return reject_dara(verified.rejection);
+        identity_ = std::move(verified.identity);
+        if (!identity_->dara_admin) return reject_dara("DARA_ADMIN_ROLE_MISSING", 403);
+        if (!services_.customer_guid.empty()) {
+            if (!request.count("X-CustomerGUID")) return reject_dara("CUSTOMER_GUID_MISSING", 403);
+            if (request.count("X-CustomerGUID") != 1 || request["X-CustomerGUID"] != services_.customer_guid)
+                return reject_dara("CUSTOMER_GUID_INVALID", 403);
+        }
+        if (request.count("X-Forwarded-Proto") != 1 || !beast::iequals(request["X-Forwarded-Proto"], "https")) {
+            return reject_dara("HTTPS_REQUIRED", 403);
+        }
+        if (acquisition_write()) {
+            parser_.body_limit(default_body_limit);
+            if (parser_.content_length().value_or(0) > default_body_limit) return admin_too_large();
+            return read_admin_write();
+        }
+        if (request.method() != http::verb::get)
+            return write_admin(quest_x::error(405, "METHOD_NOT_ALLOWED", "Use GET for this endpoint."));
+        if (request_path(request) == dara_admin::acquisition_path) {
+            if (!parser_.is_done())
+                return write_admin(quest_x::error(400, "INVALID_ACQUISITION_REQUEST", "No request body expected."));
+            return submit_acquisition(dara_admin::parseGet({request.target().data(), request.target().size()}));
+        }
+        if (request.target() != dara_admin::inventory_path || !parser_.is_done())
+            return write_admin(quest_x::error(400, "INVALID_REQUEST", "No parameters or body expected."));
+
+        auto cancelled = std::make_shared<std::atomic_bool>(false);
+        if (!database_.submit(
+                [cancelled](const Database& database, std::string& body) {
+                    return database.inventory(*cancelled, body);
+                },
+                [self = shared_from_this(), cancelled](bool ok, std::string body) {
+                    beast::error_code ignored;
+                    self->stream_.socket().cancel(ignored);
+                    if (*cancelled) return;
+                    if (ok) self->write_admin({200, std::move(body)});
+                    else self->write_admin(quest_x::error(500, "DATABASE_ERROR", "Could not read inventory."));
+                })) {
+            return write_admin(quest_x::error(503, "DATABASE_BUSY", "Database busy."));
+        }
+        // A disconnected proxy can cancel queued work and row processing.
+        stream_.socket().async_wait(tcp::socket::wait_read,
+            [self = shared_from_this(), cancelled](beast::error_code ec) {
+                if (ec == net::error::operation_aborted) return;
+                beast::error_code error;
+                if (ec || self->stream_.socket().available(error) == 0) *cancelled = true;
+            });
     }
 
     void write_mobs(mob::Result result)
@@ -737,7 +864,7 @@ private:
     bool admin_write_path() const
     {
         const auto path = request_path(parser_.get());
-        return quest_x::writePath({path.data(), path.size()});
+        return acquisition_write() || quest_x::writePath({path.data(), path.size()});
     }
 
     void admin_too_large()
@@ -749,6 +876,9 @@ private:
     {
         const auto& request = parser_.get();
         auto path = request_path(request);
+        if (acquisition_write())
+            return submit_acquisition(dara_admin::parseChange(request.body(), identity_->character,
+                                                             path == dara_admin::reset_path));
         submit_admin(quest_x::parseWrite({path.data(), path.size()}, request.body(), identity_->character));
     }
 
@@ -985,6 +1115,7 @@ private:
         }
         auto response = json_response(request, request_path(request), static_cast<http::status>(result.status),
                                       result.body, result.status == 405 ? (admin_write_path() ? "POST" : "GET") : nullptr);
+        if (result.status == 401) response.set(http::field::www_authenticate, "Bearer");
         response.set(http::field::cache_control, "no-store");
         write(std::move(response));
     }
@@ -1074,7 +1205,10 @@ int main(int argc, char* argv[])
         tcp::acceptor acceptor{context, {address, port}};
 
         DatabaseWorkers database_workers(context, database, workers, queue_limit);
-        HttpServices services{auth::make_verifier(user_key), auth::make_server_verifier(server_key), {}, {}};
+        HttpServices services{auth::make_verifier(user_key, auth::Policy::quest_open),
+                              auth::make_verifier(user_key, auth::Policy::quest_admin),
+                              auth::make_verifier(user_key, auth::Policy::dara_admin),
+                              environment("DARA_CUSTOMER_GUID"), auth::make_server_verifier(server_key), {}, {}};
         if (services.server) {
             services.cursor_key = quest_x::player::signCursor(server_key, "derive", "quest-player-v1");
             const auto player_workers = positive_setting("DARA_QUEST_PLAYER_WORKERS", "8", 64);

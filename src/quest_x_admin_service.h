@@ -3,6 +3,7 @@
 namespace sql { class Statement; class SQLException; }
 namespace quest_x {
 struct VersionConflict {};
+struct ValidationFailure { Response response; };
 Response execute(sql::Statement&, const Query&, const std::string& actor);
 Response executeLootSystem(sql::Statement&, LootOperation);
 Response lootSystemFailure(LootOperation, unsigned status);

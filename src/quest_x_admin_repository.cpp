@@ -587,6 +587,21 @@ QuestXAdminReferenceData read(sql::Statement& statement, const GetReferenceData&
     results(statement, "CALL sp_FactionGetAll()", collect(data.factions, readAdminFaction));
     results(statement, "SELECT timelineid, Timeline FROM Timeline ORDER BY timelineid",
             collect(data.timelines, readAdminTimeline));
+    results(statement, "CALL sp_QuestAdminGetExclusiveRewards()", [&](sql::ResultSet& rows) {
+        if (!rows.findColumn("ItemId") || !rows.findColumn("QuestId"))
+            throw std::runtime_error("Missing exclusive reward columns");
+        std::unordered_map<std::string, std::string> owners;
+        while (rows.next()) {
+            auto item = stringValue(rows, "ItemId");
+            auto quest = stringValue(rows, "QuestId");
+            if (item.empty() || quest.empty())
+                throw std::runtime_error("Missing exclusive reward identifier");
+            auto [owner, inserted] = owners.emplace(item, quest);
+            if (!inserted && owner->second != quest)
+                throw std::runtime_error("Conflicting exclusive reward owners");
+            if (inserted) data.exclusiveQuestRewards.push_back({std::move(item), std::move(quest)});
+        }
+    });
     return data;
 }
 

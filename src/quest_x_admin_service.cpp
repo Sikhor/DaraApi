@@ -7,9 +7,46 @@
 
 namespace quest_x {
 namespace {
+std::optional<Issue> rewardIssue(std::string_view message)
+{
+    constexpr std::string_view denied = "QUEST_REWARD_NOT_ALLOWED:";
+    constexpr std::string_view reserved = "QUEST_REWARD_RESERVED:";
+    // Only interpolate simple identifiers, never arbitrary diagnostic text.
+    auto identifier = [](std::string_view value) {
+        return !value.empty() && value.size() <= 255 &&
+            value.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-")
+                == std::string_view::npos;
+    };
+    auto details = [&](std::string_view prefix) {
+        auto value = message.substr(prefix.size());
+        if (!value.empty() && value.front() == ' ') value.remove_prefix(1);
+        return value;
+    };
+    if (message.substr(0, denied.size()) == denied) {
+        auto item = details(denied);
+        return Issue{"QUEST_REWARD_NOT_ALLOWED", identifier(item)
+            ? std::string(item) + " is not allowed as a quest reward."
+            : "This item is not allowed as a quest reward."};
+    }
+    if (message.substr(0, reserved.size()) == reserved) {
+        auto value = details(reserved);
+        auto separator = value.find(" / ");
+        if (separator != std::string_view::npos) {
+            auto item = value.substr(0, separator);
+            auto quest = value.substr(separator + 3);
+            if (identifier(item) && identifier(quest))
+                return Issue{"QUEST_REWARD_RESERVED", std::string(item) + " is already assigned to " +
+                             std::string(quest) + "."};
+        }
+        return Issue{"QUEST_REWARD_RESERVED", "This reward is already assigned to another quest."};
+    }
+    return std::nullopt;
+}
+
 std::optional<Issue> validationIssue(std::string_view message)
 {
-    static constexpr Issue issues[] = {
+    if (auto reward = rewardIssue(message)) return reward;
+    static const Issue issues[] = {
         {"INVALID_QUEST_CONFIGURATION", "Check the complete quest configuration and required collections."},
         {"INVALID_QUEST_DEFINITION", "Check the quest ID, name, status, repeat type and prerequisites."},
         {"INVALID_QUEST_STEP", "Each step needs a positive ID and a name."},
@@ -89,7 +126,17 @@ Response dispatch(sql::Statement& statement, const GetVersion& request, const st
 
 Response dispatch(sql::Statement& statement, const ValidateQuest& request, const std::string&)
 {
-    auto problem = validate(statement, request);
+    std::optional<std::string> problem;
+    try {
+        problem = validate(statement, request);
+    } catch (const sql::SQLException& e) {
+        // Unwind through the worker so the failed CALL discards its session.
+        if (e.getSQLState() == "45000") {
+            if (auto issue = rewardIssue(e.what()))
+                throw ValidationFailure{validationResponse(issue, request.quest.factionWarnings)};
+        }
+        throw;
+    }
     std::optional<Issue> issue;
     if (problem) {
         issue = validationIssue(*problem).value_or(Issue{"INVALID_QUEST_CONFIGURATION",
@@ -191,14 +238,14 @@ Response databaseError(const sql::SQLException& e)
 {
     if (e.getSQLState() == "45000") {
         const std::string_view message = e.what();
-        static constexpr Issue conflicts[] = {
+        static const Issue conflicts[] = {
             {"IMPACT_CHANGED", "Quest impact changed. Review the impact again."},
             {"IMPACT_TOKEN_INVALID", "Invalid quest impact token."},
             {"MIGRATION_INCOMPATIBLE", "Active attempts are incompatible with this migration."},
             {"REQUEST_ID_CONFLICT", "The publication request ID is already in use."}
         };
         for (const auto& issue : conflicts)
-            if (message == issue.code) return error(409, issue.code, issue.message);
+            if (message == issue.code) return error(409, issue.code, issue.message.c_str());
         if (message == "MIGRATION_PERMISSION_DENIED")
             return error(403, "MIGRATION_PERMISSION_DENIED", "Migration permission denied.");
         if (message == "MIGRATION_POLICY_INVALID")
@@ -210,7 +257,7 @@ Response databaseError(const sql::SQLException& e)
         if (auto issue = validationIssue(message)) {
             const bool conflict = message == "QUEST_ALREADY_EXISTS" || message == "QUEST_ID_MISMATCH" ||
                                   message == "QUEST_ID_RESERVED";
-            return error(conflict ? 409 : 422, issue->code, issue->message);
+            return error(conflict ? 409 : 422, issue->code, issue->message.c_str());
         }
         if (message == "QUEST_NOT_FOUND")
             return error(404, "QUEST_NOT_FOUND", "The requested quest does not exist.");

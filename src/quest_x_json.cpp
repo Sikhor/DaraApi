@@ -31,6 +31,7 @@ void append(json_object*, const QuestXAdminSnapshot&);
 void append(json_object*, const QuestXAdminQuest&);
 void append(json_object*, const QuestXAdminFaction&);
 void append(json_object*, const QuestXAdminTimeline&);
+void append(json_object*, const ExclusiveQuestReward&);
 void append(json_object*, const QuestXAdminReferenceData&);
 
 json_object* encode(const std::string& value)
@@ -312,6 +313,12 @@ void append(json_object* out, const QuestXAdminTreeItem& value)
     put(out, "dependencies", value.dependencies);
 }
 
+void append(json_object* out, const ExclusiveQuestReward& value)
+{
+    put(out, "itemId", value.itemId);
+    put(out, "questId", value.questId);
+}
+
 void append(json_object* out, const QuestXAdminReferenceData& value)
 {
     using Strings = std::vector<std::string>;
@@ -322,6 +329,7 @@ void append(json_object* out, const QuestXAdminReferenceData& value)
                                         "QuestInactive", "FactionMinimum", "FactionMaximum"});
     put(out, "factions", value.factions);
     put(out, "timelines", value.timelines);
+    put(out, "exclusiveQuestRewards", value.exclusiveQuestRewards);
 }
 
 void append(json_object* out, const MobLootItem& item)
@@ -585,7 +593,7 @@ Response validationResponse(const std::optional<Issue>& issue, const std::vector
         auto* entry = json_object_new_object();
         json_object_array_add(errors, entry);
         put(entry, "code", std::string(issue->code));
-        put(entry, "message", std::string(issue->message));
+        put(entry, "message", issue->message);
     }
     for (const auto& field : warnings) {
         auto* entry = json_object_new_object();
